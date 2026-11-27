@@ -80,6 +80,9 @@ trait LocalServersTrait {
     $config = $directory . '/openssl.cnf';
     file_put_contents($config, implode("\n", [
       '[req]',
+      // PHP before 8.4 checks this length even for an EC key and refuses
+      // anything under 384, which a config file without it gives: 0.
+      'default_bits = 2048',
       'distinguished_name = dn',
       '[dn]',
       '[v3]',
