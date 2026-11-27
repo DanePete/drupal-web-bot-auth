@@ -70,12 +70,9 @@ service:
 Install as you would normally install a contributed Drupal module:
 
 ```sh
-composer require 'drupal/web_bot_auth:^1.0@beta'
+composer require drupal/web_bot_auth
 drush pm:install web_bot_auth
 ```
-
-While only beta releases exist, Composer needs the `@beta` flag shown above;
-from 1.0.0 on, `composer require drupal/web_bot_auth` is enough.
 
 For further information, see
 [Installing Drupal Modules](https://www.drupal.org/docs/extending-drupal/installing-drupal-modules).
