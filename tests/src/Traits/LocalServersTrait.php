@@ -90,17 +90,28 @@ trait LocalServersTrait {
     ]));
     $options = ['config' => $config, 'digest_alg' => 'sha256'];
     $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1'] + $options);
-    $this->assertNotFalse($key);
+    $this->assertNotFalse($key, 'openssl_pkey_new: ' . $this->opensslErrors());
     $request = openssl_csr_new(['commonName' => $host], $key, $options);
-    $this->assertNotFalse($request);
+    $this->assertNotFalse($request, 'openssl_csr_new: ' . $this->opensslErrors());
     $this->assertNotTrue($request);
     $certificate = openssl_csr_sign($request, NULL, $key, 1, ['x509_extensions' => 'v3'] + $options);
-    $this->assertNotFalse($certificate);
-    $this->assertTrue(openssl_x509_export($certificate, $certificatePem));
-    $this->assertTrue(openssl_pkey_export($key, $keyPem, NULL, $options));
+    $this->assertNotFalse($certificate, 'openssl_csr_sign: ' . $this->opensslErrors());
+    $this->assertTrue(openssl_x509_export($certificate, $certificatePem), 'openssl_x509_export: ' . $this->opensslErrors());
+    $this->assertTrue(openssl_pkey_export($key, $keyPem, NULL, $options), 'openssl_pkey_export: ' . $this->opensslErrors());
     file_put_contents($directory . '/certificate.pem', $certificatePem);
     file_put_contents($directory . '/server.pem', $certificatePem . $keyPem);
     return ['pem' => $directory . '/server.pem', 'certificate' => $directory . '/certificate.pem'];
+  }
+
+  /**
+   * Returns and clears OpenSSL's queued errors, for a failure message.
+   */
+  protected function opensslErrors(): string {
+    $errors = [];
+    while (($error = openssl_error_string()) !== FALSE) {
+      $errors[] = $error;
+    }
+    return ($errors === [] ? 'no OpenSSL error' : implode('; ', $errors)) . ' (' . OPENSSL_VERSION_TEXT . ', PHP ' . PHP_VERSION . ')';
   }
 
 }
