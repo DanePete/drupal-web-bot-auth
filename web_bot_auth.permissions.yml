@@ -1,0 +1,8 @@
+administer web bot auth:
+  title: 'Administer Web Bot Auth'
+  description: 'Configure signature verification, manage known agents and fetch key directories on demand.'
+  restrict access: true
+
+view web bot auth report:
+  title: 'View the Web Bot Auth traffic report'
+  description: 'See daily counts of verified, invalid and unverified agent requests.'

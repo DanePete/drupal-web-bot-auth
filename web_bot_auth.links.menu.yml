@@ -1,0 +1,11 @@
+web_bot_auth.settings:
+  title: 'Web Bot Auth'
+  description: 'Verify signed AI agents and bots.'
+  parent: system.admin_config_services
+  route_name: web_bot_auth.settings
+
+web_bot_auth.report:
+  title: 'Web Bot Auth traffic'
+  description: 'Verified, invalid and unverified agent requests per day.'
+  parent: system.admin_reports
+  route_name: web_bot_auth.report

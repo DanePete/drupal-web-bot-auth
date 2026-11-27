@@ -1,0 +1,148 @@
+parameters:
+  web_bot_auth.skip_procedural_hook_scan: true
+  # Compiled from configuration by WebBotAuthServiceProvider; this default
+  # only applies before the provider has run.
+  web_bot_auth.claims:
+    action: 'off'
+    agents: {}
+
+services:
+  _defaults:
+    autoconfigure: true
+    autowire: true
+
+  logger.channel.web_bot_auth:
+    parent: logger.channel_base
+    arguments: ['web_bot_auth']
+
+  cache.web_bot_auth:
+    class: Drupal\Core\Cache\CacheBackendInterface
+    tags:
+      - { name: cache.bin }
+    factory: ['@cache_factory', 'get']
+    arguments: [web_bot_auth]
+
+  # Key directories are fetched with redirects off and responses left
+  # undecoded; DirectoryFetcher adds the per-request limits.
+  web_bot_auth.http_client:
+    class: GuzzleHttp\Client
+    factory: ['@http_client_factory', 'fromOptions']
+    arguments:
+      - { allow_redirects: false, http_errors: false, decode_content: false }
+
+  Drupal\web_bot_auth\HttpSignature\FieldTypes: ~
+  Drupal\web_bot_auth\HttpSignature\SignatureBaseBuilder: ~
+  Drupal\web_bot_auth\Crypto\SignatureVerifier: ~
+  Drupal\web_bot_auth\Directory\DirectoryProofVerifier: ~
+
+  # A stub resolver with a deadline, asking the nameservers in
+  # /etc/resolv.conf or $settings['web_bot_auth_resolvers'].
+  web_bot_auth.host_resolver:
+    class: Drupal\web_bot_auth\Directory\HostResolverInterface
+    factory: ['Drupal\web_bot_auth\Directory\BoundedDnsResolver', 'fromSettings']
+    arguments: ['@settings']
+  Drupal\web_bot_auth\Directory\HostResolverInterface: '@web_bot_auth.host_resolver'
+
+  Drupal\web_bot_auth\Directory\IpAddressPolicy:
+    factory: ['Drupal\web_bot_auth\Directory\IpAddressPolicy', 'fromSettings']
+    arguments: ['@settings']
+
+  web_bot_auth.directory_fetcher:
+    class: Drupal\web_bot_auth\Directory\DirectoryFetcher
+    arguments:
+      $httpClient: '@web_bot_auth.http_client'
+  Drupal\web_bot_auth\Directory\DirectoryFetcherInterface: '@web_bot_auth.directory_fetcher'
+
+  web_bot_auth.directories:
+    class: Drupal\web_bot_auth\Directory\KeyDirectoryRepository
+    arguments:
+      $cache: '@cache.web_bot_auth'
+      # The undecorated flood service: the module's own fetch limits must
+      # never be subject to its own exemptions.
+      $flood: '@web_bot_auth.flood.inner'
+      $lock: '@lock'
+  Drupal\web_bot_auth\Directory\KeyDirectoryRepository: '@web_bot_auth.directories'
+
+  web_bot_auth.agent_registry:
+    class: Drupal\web_bot_auth\Verification\AgentRegistry
+  Drupal\web_bot_auth\Verification\AgentRegistry: '@web_bot_auth.agent_registry'
+
+  web_bot_auth.replay_guard:
+    class: Drupal\web_bot_auth\Verification\ReplayGuard
+  Drupal\web_bot_auth\Verification\ReplayGuard: '@web_bot_auth.replay_guard'
+
+  web_bot_auth.claim_matcher:
+    class: Drupal\web_bot_auth\Verification\ClaimMatcher
+    arguments: ['%web_bot_auth.claims%']
+  Drupal\web_bot_auth\Verification\ClaimMatcher: '@web_bot_auth.claim_matcher'
+
+  web_bot_auth.verifier:
+    class: Drupal\web_bot_auth\Verification\RequestVerifier
+  Drupal\web_bot_auth\Verification\RequestVerifierInterface: '@web_bot_auth.verifier'
+
+  web_bot_auth.agent_context:
+    class: Drupal\web_bot_auth\AgentContext
+  Drupal\web_bot_auth\AgentContextInterface: '@web_bot_auth.agent_context'
+
+  web_bot_auth.request_policy:
+    class: Drupal\web_bot_auth\RequestPolicy
+  Drupal\web_bot_auth\RequestPolicy: '@web_bot_auth.request_policy'
+
+  # Runs after the reverse proxy middleware (300), so host, scheme and client
+  # address honour Drupal's reverse_proxy settings, and before every
+  # rate limiter and the page cache (200), so a blocked request is never
+  # answered from cache. Unsigned requests cost two header lookups unless an
+  # impostor check is configured.
+  web_bot_auth.middleware:
+    class: Drupal\web_bot_auth\StackMiddleware\WebBotAuthMiddleware
+    arguments:
+      $verifier: !service_closure '@web_bot_auth.verifier'
+      $policy: !service_closure '@web_bot_auth.request_policy'
+      $recorder: !service_closure '@web_bot_auth.terminate_subscriber'
+    tags:
+      - { name: http_middleware, priority: 270 }
+
+  web_bot_auth.flood:
+    class: Drupal\web_bot_auth\Flood\AgentAwareFlood
+    decorates: flood
+    arguments:
+      $inner: '@web_bot_auth.flood.inner'
+      $agentContext: !service_closure '@web_bot_auth.agent_context'
+
+  web_bot_auth.page_cache_policy:
+    class: Drupal\web_bot_auth\PageCache\DenyAgentVariedResponse
+    tags:
+      - { name: page_cache_response_policy }
+
+  cache_context.web_bot_auth_agent:
+    class: Drupal\web_bot_auth\Cache\Context\AgentCacheContext
+    tags:
+      - { name: cache.context }
+
+  web_bot_auth.access_check.agent:
+    class: Drupal\web_bot_auth\Access\VerifiedAgentAccessCheck
+    tags:
+      - { name: access_check, applies_to: _web_bot_auth_agent }
+
+  web_bot_auth.traffic:
+    class: Drupal\web_bot_auth\Traffic\TrafficRecorder
+    arguments:
+      $cache: '@cache.web_bot_auth'
+  Drupal\web_bot_auth\Traffic\TrafficRecorder: '@web_bot_auth.traffic'
+
+  web_bot_auth.traffic_report:
+    class: Drupal\web_bot_auth\Traffic\TrafficReport
+  Drupal\web_bot_auth\Traffic\TrafficReport: '@web_bot_auth.traffic_report'
+
+  web_bot_auth.terminate_subscriber:
+    class: Drupal\web_bot_auth\EventSubscriber\TerminateSubscriber
+    arguments:
+      $logger: '@logger.channel.web_bot_auth'
+      $cache: '@cache.web_bot_auth'
+
+  web_bot_auth.config_subscriber:
+    class: Drupal\web_bot_auth\EventSubscriber\ConfigSubscriber
+    arguments:
+      $claims: '%web_bot_auth.claims%'
+      $kernel: '@kernel'
+      $storage: '@config.storage'

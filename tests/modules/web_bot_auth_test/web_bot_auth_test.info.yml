@@ -1,0 +1,8 @@
+name: 'Web Bot Auth test'
+type: module
+description: 'Fakes key directory servers and DNS for Web Bot Auth tests.'
+package: Testing
+hidden: true
+core_version_requirement: ^11.3 || ^12
+dependencies:
+  - web_bot_auth:web_bot_auth

@@ -1,0 +1,6 @@
+name: 'Web Bot Auth'
+type: module
+description: 'Verifies signed AI agents and bots (IETF Web Bot Auth, RFC 9421 HTTP Message Signatures) locally, and exposes the result to policy, access and rate limiting.'
+package: Security
+core_version_requirement: ^11.3 || ^12
+configure: web_bot_auth.settings

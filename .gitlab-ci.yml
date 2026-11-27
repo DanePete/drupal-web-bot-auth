@@ -1,0 +1,39 @@
+################
+# Drupal.org GitLab CI template. Documentation:
+# https://project.pages.drupalcode.org/gitlab_templates/
+################
+include:
+  - project: $_GITLAB_TEMPLATES_REPO
+    ref: $_GITLAB_TEMPLATES_REF
+    file:
+      - '/includes/include.drupalci.main.yml'
+      - '/includes/include.drupalci.variables.yml'
+      - '/includes/include.drupalci.workflows.yml'
+
+variables:
+  OPT_IN_TEST_PREVIOUS_MINOR: '1'
+  OPT_IN_TEST_NEXT_MAJOR: '1'
+  OPT_IN_TEST_MAX_PHP: '1'
+  _PHPUNIT_CONCURRENT: '1'
+
+# gitlab_templates has no opt-in variable for other databases: every phpunit
+# job runs on MySQL. These repeat the current-core job on the other engines
+# Drupal supports, with the templates' own labels so the versions follow core's
+# testing policy.
+phpunit (MariaDB):
+  extends: phpunit
+  variables:
+    _TARGET_DB_TYPE: 'mariadb'
+    _TARGET_DB_VERSION: '$CORE_MARIADB_MIN'
+
+phpunit (PostgreSQL):
+  extends: phpunit
+  variables:
+    _TARGET_DB_TYPE: '$POSTGRESQL'
+    _TARGET_DB_VERSION: '$CORE_PGSQL_MIN'
+
+phpunit (SQLite):
+  extends: phpunit
+  variables:
+    _TARGET_DB_TYPE: '$SQLITE'
+    _TARGET_DB_VERSION: '$CORE_SQLITE_MAX'

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="web_bot_auth">
+  <description>PHP CodeSniffer configuration for the Web Bot Auth module.</description>
+
+  <!-- Both rulesets, with zero errors and zero warnings. -->
+  <rule ref="Drupal"/>
+  <rule ref="DrupalPractice"/>
+
+  <!-- Keep the extensions in alphabetic order like Core. -->
+  <arg name="extensions" value="engine,inc,info,install,md,module,php,profile,test,theme,txt,yml"/>
+
+</ruleset>

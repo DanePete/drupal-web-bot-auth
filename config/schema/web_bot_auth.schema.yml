@@ -1,0 +1,275 @@
+# Schema for the configuration of the Web Bot Auth module.
+
+web_bot_auth.settings:
+  type: config_object
+  label: 'Web Bot Auth settings'
+  constraints:
+    FullyValidatable: ~
+  mapping:
+    enabled:
+      type: boolean
+      label: 'Verify Web Bot Auth signatures'
+    allow_insecure_transport:
+      type: boolean
+      label: 'Consider signatures received over plain HTTP'
+    clock_skew:
+      type: integer
+      label: 'Allowed clock skew, in seconds'
+      constraints:
+        Range:
+          min: 0
+          max: 600
+    max_validity:
+      type: integer
+      label: 'Longest accepted signature validity, in seconds (0 for no limit)'
+      constraints:
+        Range:
+          min: 0
+          max: 604800
+    required_components:
+      type: sequence
+      label: 'Components every signature must cover'
+      sequence:
+        type: string
+        label: 'Component name'
+        constraints:
+          Regex:
+            pattern: '/^(@[a-z-]+|[!#$%&''*+\-.^_`|~0-9a-z]+)$/'
+            message: 'A component name is a derived component such as "@method" or a lowercase header field name.'
+    replay_protection:
+      type: string
+      label: 'Replay protection'
+      constraints:
+        Choice:
+          choices:
+            - none
+            - nonce
+            - nonce_required
+    allow_test_keys:
+      type: boolean
+      label: 'Accept published test keys'
+    discovery:
+      type: mapping
+      label: 'Key directory discovery'
+      mapping:
+        mode:
+          type: string
+          label: 'Which agents may be fetched'
+          constraints:
+            Choice:
+              choices:
+                - any
+                - known
+        timeout:
+          type: float
+          label: 'Fetch timeout, in seconds'
+          constraints:
+            Range:
+              min: 0.5
+              max: 10
+        connect_timeout:
+          type: float
+          label: 'Connect timeout, in seconds'
+          constraints:
+            Range:
+              min: 0.5
+              max: 10
+        max_bytes:
+          type: integer
+          label: 'Largest directory, in bytes'
+          constraints:
+            Range:
+              min: 1024
+              max: 1048576
+        max_keys:
+          type: integer
+          label: 'Most keys per directory'
+          constraints:
+            Range:
+              min: 1
+              max: 256
+        min_ttl:
+          type: integer
+          label: 'Shortest cache lifetime, in seconds'
+          constraints:
+            Range:
+              min: 60
+              max: 86400
+        default_ttl:
+          type: integer
+          label: 'Cache lifetime when none is given, in seconds'
+          constraints:
+            Range:
+              min: 60
+              max: 604800
+        max_ttl:
+          type: integer
+          label: 'Longest cache lifetime, in seconds'
+          constraints:
+            Range:
+              min: 60
+              max: 604800
+        stale_ttl:
+          type: integer
+          label: 'How long a cached directory survives failed refreshes, in seconds'
+          constraints:
+            Range:
+              min: 0
+              max: 604800
+        negative_ttl:
+          type: integer
+          label: 'How long a failed fetch is not retried, in seconds'
+          constraints:
+            Range:
+              min: 1
+              max: 300
+        client_fetch_limit:
+          type: integer
+          label: 'Directory fetches one client address may trigger per window'
+          constraints:
+            Range:
+              min: 1
+              max: 1000
+        global_fetch_limit:
+          type: integer
+          label: 'Directory fetches per window, site-wide'
+          constraints:
+            Range:
+              min: 1
+              max: 10000
+        fetch_window:
+          type: integer
+          label: 'Fetch limit window, in seconds'
+          constraints:
+            Range:
+              min: 1
+              max: 3600
+        require_proof:
+          type: boolean
+          label: 'Require a directory response proof'
+    policy:
+      type: mapping
+      label: 'Policy'
+      mapping:
+        invalid:
+          type: string
+          label: 'Requests with invalid signatures'
+          constraints:
+            Choice:
+              choices:
+                - tag
+                - block
+        denied:
+          type: string
+          label: 'Requests verified as a denied agent'
+          constraints:
+            Choice:
+              choices:
+                - tag
+                - block
+        unsigned_claims:
+          type: string
+          label: 'Requests whose User-Agent claims a known agent without its signature'
+          constraints:
+            Choice:
+              choices:
+                - 'off'
+                - tag
+                - block
+    flood_exempt_events:
+      type: sequence
+      label: 'Flood events that exempt verified agents bypass'
+      sequence:
+        type: string
+        label: 'Flood event name'
+        constraints:
+          Regex:
+            pattern: '/^[A-Za-z0-9_.:\-]{1,64}$/'
+            message: 'A flood event name contains only letters, digits, ".", ":", "_" and "-".'
+    logging:
+      type: string
+      label: 'Logging'
+      constraints:
+        Choice:
+          choices:
+            - 'off'
+            - daily
+            - all
+    traffic_report:
+      type: boolean
+      label: 'Record aggregate traffic counts'
+    traffic_retention:
+      type: integer
+      label: 'Days of traffic counts kept'
+      constraints:
+        Range:
+          min: 1
+          max: 3650
+
+web_bot_auth.agent.*:
+  type: config_entity
+  label: 'Known agent'
+  constraints:
+    FullyValidatable: ~
+  mapping:
+    id:
+      type: machine_name
+      label: 'Machine name'
+    label:
+      type: required_label
+      label: 'Name'
+    description:
+      type: text
+      label: 'Description'
+    identifier:
+      type: string
+      label: 'Agent identifier (key directory URL)'
+      constraints:
+        NotBlank: {}
+        Length:
+          max: 2048
+        Regex:
+          pattern: '/^https:\/\//'
+          message: 'The identifier must be an https URL.'
+    trust:
+      type: string
+      label: 'Trust'
+      constraints:
+        Choice:
+          choices:
+            - allow
+            - deny
+    user_agent_patterns:
+      type: sequence
+      label: 'User-Agent substrings'
+      sequence:
+        type: string
+        label: 'Substring'
+        constraints:
+          Length:
+            min: 6
+            max: 128
+    exempt_flood:
+      type: boolean
+      label: 'Exempt from the configured flood events'
+
+condition.plugin.web_bot_auth_agent:
+  type: condition.plugin
+  mapping:
+    scope:
+      type: string
+      label: 'Which verified agents match'
+      constraints:
+        Choice:
+          choices:
+            - known
+            - any
+    agents:
+      type: sequence
+      label: 'Known agents'
+      sequence:
+        type: string
+        label: 'Known agent ID'
+    require_domain_binding:
+      type: boolean
+      label: 'Require a domain-bound key'

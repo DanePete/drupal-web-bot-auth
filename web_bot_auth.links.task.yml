@@ -1,0 +1,16 @@
+web_bot_auth.settings:
+  title: 'Settings'
+  route_name: web_bot_auth.settings
+  base_route: web_bot_auth.settings
+
+entity.web_bot_auth_agent.collection:
+  title: 'Known agents'
+  route_name: entity.web_bot_auth_agent.collection
+  base_route: web_bot_auth.settings
+  weight: 10
+
+web_bot_auth.directory_check:
+  title: 'Check a directory'
+  route_name: web_bot_auth.directory_check
+  base_route: web_bot_auth.settings
+  weight: 20

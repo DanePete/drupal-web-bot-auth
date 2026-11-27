@@ -1,0 +1,5 @@
+entity.web_bot_auth_agent.add_form:
+  route_name: entity.web_bot_auth_agent.add_form
+  title: 'Add known agent'
+  appears_on:
+    - entity.web_bot_auth_agent.collection

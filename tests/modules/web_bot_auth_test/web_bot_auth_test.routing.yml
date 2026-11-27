@@ -1,0 +1,61 @@
+# Test-only routes. They are public (_access: 'TRUE') because functional
+# tests request them anonymously, with and without signatures.
+web_bot_auth_test.agent:
+  path: '/web-bot-auth-test/agent'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::agent'
+    _title: 'Agent'
+  requirements:
+    # Public on purpose: tests request it anonymously.
+    _access: 'TRUE'
+
+web_bot_auth_test.plain:
+  path: '/web-bot-auth-test/plain'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::plain'
+    _title: 'Plain'
+  requirements:
+    # Public on purpose: tests request it anonymously.
+    _access: 'TRUE'
+
+web_bot_auth_test.agents_only:
+  path: '/web-bot-auth-test/agents-only'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::plain'
+    _title: 'Agents only'
+  requirements:
+    _web_bot_auth_agent: 'any'
+
+web_bot_auth_test.known_agents_only:
+  path: '/web-bot-auth-test/known-agents-only'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::plain'
+    _title: 'Known agents only'
+  requirements:
+    _web_bot_auth_agent: 'TRUE'
+
+web_bot_auth_test.flood:
+  path: '/web-bot-auth-test/flood'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::flood'
+    _title: 'Flood'
+  requirements:
+    # Public on purpose: tests request it anonymously.
+    _access: 'TRUE'
+
+web_bot_auth_test.claims:
+  path: '/web-bot-auth-test/claims'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::claims'
+    _title: 'Claims'
+  requirements:
+    # Public on purpose: tests request it anonymously.
+    _access: 'TRUE'
+
+web_bot_auth_test.peer:
+  path: '/web-bot-auth-test/peer'
+  defaults:
+    _controller: '\Drupal\web_bot_auth_test\Controller\TestController::peer'
+  requirements:
+    # Public on purpose: tests request it anonymously.
+    _access: 'TRUE'

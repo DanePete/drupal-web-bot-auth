@@ -1,0 +1,108 @@
+<?php
+
+/**
+ * @file
+ * Install, update and uninstall functions for the Web Bot Auth module.
+ *
+ * Kept procedural because core invokes hook_schema() and hook_uninstall()
+ * only from the .install file.
+ */
+
+declare(strict_types=1);
+
+use Drupal\Core\Flood\PrefixFloodInterface;
+use Drupal\web_bot_auth\Directory\KeyDirectoryRepository;
+
+/**
+ * Implements hook_schema().
+ *
+ * @phpstan-return array<string, array<string, mixed>>
+ */
+function web_bot_auth_schema(): array {
+  $schema['web_bot_auth_traffic'] = [
+    'description' => 'Daily counts of Web Bot Auth traffic per agent and outcome. Holds no client data.',
+    'fields' => [
+      'day' => [
+        'description' => 'The UTC day, as YYYYMMDD.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ],
+      'agent_hash' => [
+        'description' => 'SHA-256 of the agent identifier: the key column, so identifiers of any length and case stay distinct on every database engine.',
+        'type' => 'varchar_ascii',
+        'length' => 64,
+        'not null' => TRUE,
+      ],
+      'agent' => [
+        'description' => 'The agent identifier, or empty for unattributed traffic.',
+        'type' => 'varchar_ascii',
+        'length' => 2048,
+        'not null' => TRUE,
+        'default' => '',
+      ],
+      'claimed' => [
+        'description' => '1 when the requests only claimed the agent (failed signatures, impostors); 0 when verified as it, or unattributed.',
+        'type' => 'int',
+        'size' => 'tiny',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ],
+      'outcome' => [
+        'description' => 'verified, invalid, unverified or impostor.',
+        'type' => 'varchar_ascii',
+        'length' => 16,
+        'not null' => TRUE,
+      ],
+      'reason' => [
+        'description' => 'The reason code.',
+        'type' => 'varchar_ascii',
+        'length' => 64,
+        'not null' => TRUE,
+      ],
+      'requests' => [
+        'description' => 'The number of requests.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ],
+    ],
+    'primary key' => ['day', 'agent_hash', 'claimed', 'outcome', 'reason'],
+  ];
+  $schema['web_bot_auth_nonce'] = [
+    'description' => 'Nonces of verified signatures, kept until the signatures expire, to reject replays.',
+    'fields' => [
+      'hash' => [
+        'description' => 'SHA-256 of the agent, key and nonce.',
+        'type' => 'varchar_ascii',
+        'length' => 64,
+        'not null' => TRUE,
+      ],
+      'expires' => [
+        'description' => 'When the record may be deleted.',
+        'type' => 'int',
+        'not null' => TRUE,
+      ],
+    ],
+    'primary key' => ['hash'],
+    'indexes' => [
+      'expires' => ['expires'],
+    ],
+  ];
+  return $schema;
+}
+
+/**
+ * Implements hook_uninstall().
+ */
+function web_bot_auth_uninstall(bool $is_syncing): void {
+  // Tables, configuration and the cache bin are removed by core. Flood
+  // entries expire on their own within the fetch window; clear them now so
+  // nothing is left behind.
+  $flood = \Drupal::flood();
+  if ($flood instanceof PrefixFloodInterface) {
+    $flood->clearByPrefix(KeyDirectoryRepository::FLOOD_EVENT, KeyDirectoryRepository::FLOOD_PREFIX);
+  }
+}

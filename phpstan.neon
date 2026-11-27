@@ -1,0 +1,14 @@
+# PHPStan configuration for Web Bot Auth. No baseline: every finding is fixed.
+# phpstan-drupal, the deprecation rules and phpstan-phpunit are loaded by
+# phpstan/extension-installer.
+parameters:
+  level: 8
+  paths:
+    - .
+  fileExtensions:
+    - php
+    - module
+    - inc
+    - install
+    - theme
+    - profile

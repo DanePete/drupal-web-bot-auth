@@ -1,0 +1,44 @@
+/**
+ * @file
+ * Web Bot Auth admin pages.
+ */
+
+/* Wide tables scroll inside their own region instead of the whole page. */
+.web-bot-auth-scroll {
+  overflow-x: auto;
+}
+
+.web-bot-auth-scroll:focus-visible {
+  outline: 2px solid;
+  outline-offset: 2px;
+}
+
+.web-bot-auth-period.inline {
+  padding-inline-start: 0;
+}
+
+.web-bot-auth-period > li {
+  margin-inline-end: 1.5rem;
+  white-space: nowrap;
+}
+
+.web-bot-auth-period [aria-current="page"] {
+  font-weight: bold;
+}
+
+/*
+ * Default Admin pulls its table scroll box up with a negative margin, which
+ * here would lay the caption over the content above the table.
+ */
+.web-bot-auth-scroll .table-scroll-wrapper {
+  margin-block-start: 0;
+}
+
+/* Agent identifiers are URLs: break them anywhere, never with a hyphen. */
+.web-bot-auth-scroll td {
+  hyphens: manual;
+}
+
+.web-bot-auth-scroll code {
+  overflow-wrap: anywhere;
+}

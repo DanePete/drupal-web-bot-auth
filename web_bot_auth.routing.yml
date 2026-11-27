@@ -1,0 +1,23 @@
+web_bot_auth.settings:
+  path: '/admin/config/services/web-bot-auth'
+  defaults:
+    _form: '\Drupal\web_bot_auth\Form\SettingsForm'
+    _title: 'Web Bot Auth'
+  requirements:
+    _permission: 'administer web bot auth'
+
+web_bot_auth.directory_check:
+  path: '/admin/config/services/web-bot-auth/check'
+  defaults:
+    _form: '\Drupal\web_bot_auth\Form\DirectoryCheckForm'
+    _title: 'Check a key directory'
+  requirements:
+    _permission: 'administer web bot auth'
+
+web_bot_auth.report:
+  path: '/admin/reports/web-bot-auth'
+  defaults:
+    _controller: '\Drupal\web_bot_auth\Controller\TrafficReportController::report'
+    _title: 'Web Bot Auth traffic'
+  requirements:
+    _permission: 'view web bot auth report'

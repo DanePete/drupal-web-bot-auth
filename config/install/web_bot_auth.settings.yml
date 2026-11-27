@@ -1,0 +1,30 @@
+enabled: true
+allow_insecure_transport: false
+clock_skew: 60
+max_validity: 3600
+required_components: []
+replay_protection: nonce
+allow_test_keys: false
+discovery:
+  mode: any
+  timeout: 3.0
+  connect_timeout: 2.0
+  max_bytes: 65536
+  max_keys: 32
+  min_ttl: 300
+  default_ttl: 3600
+  max_ttl: 86400
+  stale_ttl: 86400
+  negative_ttl: 300
+  client_fetch_limit: 10
+  global_fetch_limit: 60
+  fetch_window: 60
+  require_proof: false
+policy:
+  invalid: tag
+  denied: block
+  unsigned_claims: tag
+flood_exempt_events: []
+logging: daily
+traffic_report: true
+traffic_retention: 90

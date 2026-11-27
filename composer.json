@@ -1,0 +1,40 @@
+{
+    "name": "drupal/web_bot_auth",
+    "description": "Verifies cryptographically signed AI agents and bots (IETF Web Bot Auth, RFC 9421 HTTP Message Signatures) on the site itself, with no third-party service.",
+    "type": "drupal-module",
+    "license": "GPL-2.0-or-later",
+    "homepage": "https://www.drupal.org/project/web_bot_auth",
+    "keywords": [
+        "Drupal",
+        "web bot auth",
+        "http message signatures",
+        "rfc 9421",
+        "bots",
+        "ai agents"
+    ],
+    "authors": [
+        {
+            "name": "Dane Petersen",
+            "homepage": "https://www.drupal.org/u/deadnorth",
+            "role": "Maintainer"
+        }
+    ],
+    "support": {
+        "issues": "https://www.drupal.org/project/issues/web_bot_auth",
+        "source": "https://git.drupalcode.org/project/web_bot_auth"
+    },
+    "require": {
+        "php": ">=8.3",
+        "ext-curl": "*",
+        "ext-mbstring": "*",
+        "ext-openssl": "*",
+        "ext-sodium": "*",
+        "drupal/core": "^11.3 || ^12"
+    },
+    "suggest": {
+        "drush/drush": "Drush 13.7 or later for the web-bot-auth:* operator commands."
+    },
+    "conflict": {
+        "drush/drush": "<13.7"
+    }
+}
