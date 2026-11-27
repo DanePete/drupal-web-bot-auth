@@ -49,9 +49,6 @@ service:
 - Exposes the result to other code: a service, an event, a cache context, a
   condition plugin, a route requirement and flood-control exemptions.
 
-This module is developed with AI assistance and reviewed and tested by the
-maintainer.
-
 - Project page: https://www.drupal.org/project/web_bot_auth
 - Issue queue: https://www.drupal.org/project/issues/web_bot_auth
 
