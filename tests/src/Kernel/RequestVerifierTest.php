@@ -11,6 +11,11 @@ use Drupal\web_bot_auth\Crypto\SignatureVerifier;
 use Drupal\web_bot_auth\Entity\KnownAgent;
 use Drupal\web_bot_auth\HttpSignature\ParseCache;
 use Drupal\web_bot_auth\HttpSignature\SignatureBaseBuilder;
+use Drupal\web_bot_auth\RequestPolicy;
+use Drupal\web_bot_auth\StructuredField\InnerList;
+use Drupal\web_bot_auth\StructuredField\Parser;
+use Drupal\web_bot_auth\StructuredField\Serializer;
+use Drupal\web_bot_auth\Verification\ClaimMatcher;
 use Drupal\web_bot_auth\Verification\Outcome;
 use Drupal\web_bot_auth\Verification\Reason;
 use Drupal\web_bot_auth\Verification\RequestVerifier;
@@ -620,6 +625,141 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
   }
 
   /**
+   * The benefit of the doubt cannot be had at will.
+   *
+   * It is for an agent whose own directory cannot be had. The same URL with a
+   * query added is the same identifier (draft section 5.5) but another URL to
+   * fetch, and a request can carry a signature whose only job is to use up
+   * its one fetch: whoever sends the request controls both.
+   */
+  public function testImpostorCannotForceTheDoubt(): void {
+    KnownAgent::create([
+      'id' => 'acme',
+      'label' => 'Acme',
+      'identifier' => self::AGENT,
+      'user_agent_patterns' => ['AcmeBot/'],
+    ])->save();
+    $container = \Drupal::getContainer()->get('kernel')->rebuildContainer();
+    assert($container instanceof ContainerBuilder);
+    $this->container = $container;
+    $agent = ['User-Agent' => 'Mozilla/5.0 (compatible; AcmeBot/1.0)'];
+    $stranger = $this->generateAgentKey();
+
+    // A query the agent's server answers 404 to, while its directory is up.
+    $verification = $this->verify($this->signedHeaders($stranger, self::DIRECTORY . '?no-such', ['headers' => $agent]));
+    $this->assertSame(Reason::HttpStatus, $verification->reason());
+    $this->assertSame('acme', $verification->impostorOf);
+
+    // A signature of the sender's own, placed first to take the request's
+    // one fetch, and a second naming the agent's directory, not cached yet.
+    $this->serve('https://elsewhere.example/keys.json', $this->jwks([$stranger['jwk']]), ['Content-Type' => 'application/jwk-set+json']);
+    $first = $this->signedHeaders($stranger, 'https://elsewhere.example/keys.json', [
+      'label' => 'a',
+      'headers' => $agent,
+    ]);
+    $second = $this->signedHeaders($stranger, self::AGENT, ['label' => 'b', 'headers' => $agent]);
+    $verification = $this->verify([
+      'Signature-Agent' => $first['Signature-Agent'] . ', ' . $second['Signature-Agent'],
+      'Signature-Input' => $first['Signature-Input'] . ', ' . $second['Signature-Input'],
+      'Signature' => $first['Signature'] . ', ' . $second['Signature'],
+    ] + $agent);
+    // The fetch went to the directory the User-Agent stands for, which does
+    // not have that key; results stay in header order.
+    $this->assertSame(['a', 'b'], array_map(static fn ($result): string => $result->label, $verification->signatures));
+    $this->assertSame(Reason::FetchDeferred, $verification->signatures[0]->reason);
+    $this->assertSame(Reason::UnknownKey, $verification->signatures[1]->reason);
+    $this->assertSame('acme', $verification->impostorOf);
+
+    // The agent itself may add a query: it still verifies as itself.
+    $this->serve(self::DIRECTORY . '?v=2', $this->jwks([$this->key['jwk']]));
+    $genuine = $this->verify($this->signedHeaders($this->key, self::DIRECTORY . '?v=2', ['headers' => $agent]));
+    $this->assertSame([self::DIRECTORY], $genuine->verifiedAgents());
+    $this->assertSame(['acme'], $genuine->verifiedKnownAgents());
+    $this->assertNull($genuine->impostorOf);
+  }
+
+  /**
+   * A User-Agent holding the strings of two known agents claims either.
+   */
+  public function testOverlappingUserAgents(): void {
+    $images = $this->generateAgentKey();
+    $this->serve('https://images.example/.well-known/http-message-signatures-directory', $this->jwks([$images['jwk']]));
+    KnownAgent::create([
+      'id' => 'acme',
+      'label' => 'Acme',
+      'identifier' => self::AGENT,
+      'user_agent_patterns' => ['AcmeBot'],
+    ])->save();
+    KnownAgent::create([
+      'id' => 'acme_images',
+      'label' => 'Acme Images',
+      'identifier' => 'https://images.example',
+      'user_agent_patterns' => ['AcmeBot-Images'],
+    ])->save();
+    $container = \Drupal::getContainer()->get('kernel')->rebuildContainer();
+    assert($container instanceof ContainerBuilder);
+    $this->container = $container;
+
+    // "AcmeBot-Images" contains "AcmeBot": signed by the image crawler, it
+    // is the image crawler, not somebody posing as the other agent.
+    $ua = ['User-Agent' => 'AcmeBot-Images/1.0'];
+    $verification = $this->verify($this->signedHeaders($images, 'https://images.example', ['headers' => $ua]));
+    $this->assertSame(['acme_images'], $verification->verifiedKnownAgents());
+    $this->assertNull($verification->impostorOf);
+    $this->assertNull($this->verify($this->signedHeaders($this->key, self::AGENT, ['headers' => ['User-Agent' => 'AcmeBot/2.0']]))->impostorOf);
+    // Signed by neither, it is an impostor still.
+    $this->assertSame('acme', $this->verify($ua)->impostorOf);
+    $stranger = $this->generateAgentKey();
+    $this->assertSame('acme', $this->verify($this->signedHeaders($stranger, 'https://images.example', ['headers' => $ua]))->impostorOf);
+  }
+
+  /**
+   * A signer doing exactly what a refusal asks for is accepted.
+   *
+   * The refusal's Accept-Signature field (draft section 5.3) is the one
+   * thing an agent has to go on, so it names everything this site requires.
+   */
+  public function testRefusalAsksForWhatIsAccepted(): void {
+    $this->configure([
+      'required_components' => ['@method', '@path', 'signature-agent'],
+      'replay_protection' => 'nonce_required',
+      'policy' => ['invalid' => 'block', 'denied' => 'block', 'unsigned_claims' => 'off'],
+    ]);
+    $request = $this->request($this->signedHeaders($this->key, self::AGENT));
+    \Drupal::getContainer()->get('web_bot_auth.agent_registry')->reset();
+    $verification = \Drupal::getContainer()->get(RequestVerifierInterface::class)->verify($request);
+    $this->assertSame(Outcome::Invalid, $verification->outcome());
+    $refusal = \Drupal::getContainer()->get(RequestPolicy::class)->apply($request, $verification);
+    $this->assertNotNull($refusal);
+    $this->assertSame(403, $refusal->getStatusCode());
+
+    $asked = Parser::parseDictionary((string) $refusal->headers->get('Accept-Signature'));
+    $this->assertSame(['sig1'], array_keys($asked));
+    $member = $asked['sig1'];
+    $this->assertInstanceOf(InnerList::class, $member);
+    $this->assertSame(RequestVerifier::TAG, $member->parameter('tag'));
+    $this->assertTrue($member->parameter('created'));
+    $this->assertTrue($member->parameter('expires'));
+    $nonce = $member->parameter('nonce');
+    $this->assertIsString($nonce, 'RFC 9421 section 5.1: the verifier names the nonce to use.');
+    $this->assertNotSame('', $nonce);
+    $components = array_map(Serializer::serializeItem(...), $member->items);
+    $this->assertSame(['"@authority"', '"@method"', '"@path"', '"signature-agent";key="sig1"'], $components);
+
+    // Signed as asked, the request verifies.
+    $again = $this->verify($this->signedHeaders($this->key, self::AGENT, [
+      'components' => $components,
+      'nonce' => $nonce,
+    ]));
+    $this->assertTrue($again->isVerified(), $again->reason()->value);
+
+    // Each refusal names a nonce of its own.
+    $second = \Drupal::getContainer()->get(RequestPolicy::class)->apply($request, $verification);
+    $this->assertNotNull($second);
+    $this->assertNotSame($refusal->headers->get('Accept-Signature'), $second->headers->get('Accept-Signature'));
+  }
+
+  /**
    * Other signature protocols are left alone.
    */
   public function testOtherProtocols(): void {
@@ -639,6 +779,47 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
     $this->configure(['enabled' => FALSE]);
     $this->assertSame(Outcome::None, $this->verify($this->signedHeaders($this->key, self::AGENT))->outcome());
     $this->assertSame([], $this->fetches());
+  }
+
+  /**
+   * Switching verification off switches the User-Agent check off with it.
+   *
+   * With nothing verified, nobody can be told from an impostor: left on, the
+   * check would refuse every request of the very agents it protects.
+   */
+  public function testDisabledSwitchesOffTheUserAgentCheck(): void {
+    KnownAgent::create([
+      'id' => 'acme',
+      'label' => 'Acme',
+      'identifier' => self::AGENT,
+      'user_agent_patterns' => ['AcmeBot/'],
+    ])->save();
+    $this->configure(['policy' => ['invalid' => 'tag', 'denied' => 'block', 'unsigned_claims' => 'block']]);
+    $rebuild = function (): void {
+      $container = \Drupal::getContainer()->get('kernel')->rebuildContainer();
+      assert($container instanceof ContainerBuilder);
+      $this->container = $container;
+    };
+    $rebuild();
+    $agent = ['User-Agent' => 'Mozilla/5.0 (compatible; AcmeBot/1.0)'];
+    $this->assertSame('acme', $this->verify($agent)->impostorOf);
+
+    $this->configure(['enabled' => FALSE]);
+    $rebuild();
+    // The agent's own, correctly signed request.
+    $request = $this->request($this->signedHeaders($this->key, self::AGENT, ['headers' => $agent]));
+    $verification = \Drupal::getContainer()->get(RequestVerifierInterface::class)->verify($request);
+    $this->assertSame(Outcome::None, $verification->outcome());
+    $this->assertNull(\Drupal::getContainer()->get(RequestPolicy::class)->apply($request, $verification), 'The agent is not refused.');
+    $this->assertNull($verification->impostorOf);
+    $this->assertNull($this->verify($agent)->impostorOf);
+    $this->assertFalse(\Drupal::getContainer()->get(ClaimMatcher::class)->isActive());
+
+    // Switched back on, the check is back.
+    $this->configure(['enabled' => TRUE]);
+    $rebuild();
+    $this->assertSame('acme', $this->verify($agent)->impostorOf);
+    $this->assertNull($this->verify($this->signedHeaders($this->key, self::AGENT, ['headers' => $agent]))->impostorOf);
   }
 
 }

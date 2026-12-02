@@ -157,12 +157,51 @@ final class DirectoryUnitTest extends UnitTestCase {
       'two trailing dots' => ['https://agent.example../jwks'],
       'numeric last label' => ['https://127.1/jwks'],
       'hexadecimal IPv4' => ['https://0x7f.0.0.1/jwks'],
+      'hexadecimal last label' => ['https://0x7f.0.0.0x1/jwks'],
+      'hexadecimal IPv4 in one label' => ['https://example.0x7f000001/jwks'],
       'octal IPv4' => ['https://0177.0.0.1/jwks'],
       'decimal IPv4' => ['https://2130706433/jwks'],
       'percent-encoded host' => ['https://agent%2eexample/jwks'],
       'Unicode host' => ['https://bücher.example/jwks'],
       'backslash' => ['https://agent.example\\@internal.example/'],
     ];
+  }
+
+  /**
+   * An identifier that is stored reads back as itself.
+   *
+   * A known agent's identifier is normalized each time the agent is saved,
+   * imported or has its directory warmed, so one that normalized to
+   * something else the second time would change under its owner.
+   */
+  public function testStoredIdentifiersAreStable(): void {
+    $values = [
+      'https://agent.example',
+      'https://Agent.Example.:443/',
+      'https://agent.example/keys.json?v=2',
+      'https://agent.example/a/../%7Ekeys#section',
+      'https://agent.example/.well-known/http-message-signatures-directory?v=1',
+      // A front page reached through a query or fragment: without them it
+      // is a bare origin, which stands for the well-known directory.
+      'https://agent.example/?v=2',
+      'https://agent.example?v=2',
+      'https://agent.example#keys',
+      'https://agent.example/#',
+    ];
+    $stored = [];
+    foreach ($values as $value) {
+      try {
+        $identifier = DiscoveryTarget::normalizeIdentifier($value);
+      }
+      catch (InvalidAgentUrlException) {
+        continue;
+      }
+      $this->assertSame($identifier, DiscoveryTarget::normalizeIdentifier($identifier), $value . ' is stored as an identifier that changes when it is saved again.');
+      $stored[] = $value;
+    }
+    $this->assertSame(array_slice($values, 0, 5), $stored);
+    // Requests are another matter: draft -01 fetches such a URL as sent.
+    $this->assertSame('https://agent.example/?v=2', DiscoveryTarget::fromMemberValue('https://agent.example/?v=2')->fetchUrl);
   }
 
   /**

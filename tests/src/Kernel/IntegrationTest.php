@@ -12,6 +12,7 @@ use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\Core\Form\FormState;
 use Drupal\Core\PageCache\ResponsePolicyInterface;
 use Drupal\Core\Render\HtmlResponse;
+use Drupal\Core\StringTranslation\TranslationInterface;
 use Drupal\web_bot_auth\Access\VerifiedAgentAccessCheck;
 use Drupal\web_bot_auth\AgentContextInterface;
 use Drupal\web_bot_auth\Cache\Context\AgentCacheContext;
@@ -94,6 +95,64 @@ final class IntegrationTest extends WebBotAuthKernelTestBase {
     $this->assertNull($policy->apply($request, $unverified), 'Unverified requests are never refused.');
     $this->assertNull($policy->apply($request, $denied));
     $this->assertNull($policy->apply($request, $this->verified()));
+  }
+
+  /**
+   * A borrowed User-Agent is refused whatever else the request is signed as.
+   */
+  public function testImpostorPolicy(): void {
+    KnownAgent::create([
+      'id' => 'acme',
+      'label' => 'Acme',
+      'identifier' => 'https://acme.example',
+      'user_agent_patterns' => ['AcmeBot/'],
+    ])->save();
+    $this->configure(['policy' => ['invalid' => 'tag', 'denied' => 'block', 'unsigned_claims' => 'block']]);
+    $this->rebuildContainerForClaims();
+    $policy = \Drupal::getContainer()->get(RequestPolicy::class);
+    $request = Request::create('https://example.test/');
+
+    $this->assertSame(403, $policy->apply($request, RequestVerification::unsigned()->withImpostor('acme'))?->getStatusCode());
+    // Anyone can publish keys and sign as an agent of their own making. That
+    // signature verifies, and it is not the signature of the agent whose
+    // User-Agent the request sends.
+    $signedAsAnother = $this->verified('https://made-up.example/jwks', NULL)->withImpostor('acme');
+    $this->assertTrue($signedAsAnother->isVerified());
+    $refusal = $policy->apply($request, $signedAsAnother);
+    $this->assertNotNull($refusal);
+    $this->assertSame(403, $refusal->getStatusCode());
+    $this->assertStringContainsString('reserved for an agent that signs its requests', (string) $refusal->getContent());
+    // The agent itself passes.
+    $this->assertNull($policy->apply($request, $this->verified()));
+
+    // "Record" refuses nobody.
+    $this->configure(['policy' => ['invalid' => 'tag', 'denied' => 'block', 'unsigned_claims' => 'tag']]);
+    $this->rebuildContainerForClaims();
+    $this->assertNull(\Drupal::getContainer()->get(RequestPolicy::class)->apply($request, $signedAsAnother));
+  }
+
+  /**
+   * A refusal is a refusal even when its message cannot be translated.
+   *
+   * The policy runs in a middleware, earlier than translators expect to be
+   * asked; whatever one of them throws, the request is still refused.
+   */
+  public function testRefusalSurvivesTranslationFailure(): void {
+    $translation = $this->createStub(TranslationInterface::class);
+    $translation->method('translateString')->willThrowException(new \LogicException('No translation this early.'));
+    $container = \Drupal::getContainer();
+    $policy = new RequestPolicy(
+      $container->get('config.factory'),
+      $container->get('event_dispatcher'),
+      $container->get(ClaimMatcher::class),
+      $translation,
+      $container->get('request_stack'),
+    );
+    $denied = new RequestVerification([new SignatureResult('sig1', Reason::DeniedAgent)]);
+    $refusal = $policy->apply(Request::create('https://example.test/'), $denied);
+    $this->assertNotNull($refusal);
+    $this->assertSame(403, $refusal->getStatusCode());
+    $this->assertSame("Requests from this agent are not accepted.\n", $refusal->getContent());
   }
 
   /**

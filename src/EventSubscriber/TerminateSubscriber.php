@@ -15,6 +15,7 @@ use Drupal\web_bot_auth\VerifierSettings;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
@@ -25,7 +26,9 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * Kernel termination runs for page cache hits and for requests the
  * middleware refused, so every signed request is counted, and none of it
  * delays a response. Log entries carry the agent and reason, never the
- * client address or User-Agent.
+ * client address or User-Agent: the module's logger channel is told of no
+ * request (see web_bot_auth.services.yml), because core's channel would
+ * otherwise add the address, the URL and the referrer to every entry.
  */
 final class TerminateSubscriber implements EventSubscriberInterface {
 
@@ -45,6 +48,7 @@ final class TerminateSubscriber implements EventSubscriberInterface {
     private readonly LoggerInterface $logger,
     private readonly CacheBackendInterface $cache,
     private readonly TimeInterface $time,
+    private readonly ?RequestStack $requestStack = NULL,
   ) {}
 
   /**
@@ -78,8 +82,17 @@ final class TerminateSubscriber implements EventSubscriberInterface {
    *
    * Runs as a shutdown function, when nothing can reach the visitor any
    * more: a count that cannot be written is logged and dropped.
+   *
+   * No request is on the request stack by then. Interface Translation needs
+   * the current request the first time it meets a string, and a logger that
+   * renders its placeholders (syslog, for one) translates the reason's label
+   * as it logs, so the request is put back while the entry is written.
    */
   public function recordAfterResponse(Request $request): void {
+    $push = $this->requestStack !== NULL && $this->requestStack->getCurrentRequest() === NULL;
+    if ($push) {
+      $this->requestStack->push($request);
+    }
     try {
       $this->recordRequest($request);
     }
@@ -89,6 +102,11 @@ final class TerminateSubscriber implements EventSubscriberInterface {
       }
       catch (\Throwable) {
         // Logging is unavailable this late; the count is lost.
+      }
+    }
+    finally {
+      if ($push) {
+        $this->requestStack->pop();
       }
     }
   }

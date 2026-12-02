@@ -72,7 +72,8 @@ final class RequestVerification {
    * Returns the most significant signature result, if any.
    *
    * A verified signature for a known agent first, then any verified one,
-   * then the first failure.
+   * then the first failure of the kind that decides the outcome, so that an
+   * outcome is never reported with another signature's reason.
    */
   public function primary(): ?SignatureResult {
     $verified = array_values(array_filter($this->signatures, static fn (SignatureResult $result): bool => $result->isVerified()));
@@ -81,7 +82,16 @@ final class RequestVerification {
         return $result;
       }
     }
-    return $verified[0] ?? $this->signatures[0] ?? NULL;
+    if ($verified !== []) {
+      return $verified[0];
+    }
+    $outcome = $this->outcome();
+    foreach ($this->signatures as $result) {
+      if ($result->outcome() === $outcome) {
+        return $result;
+      }
+    }
+    return $this->signatures[0] ?? NULL;
   }
 
   /**
@@ -143,10 +153,15 @@ final class RequestVerification {
    * TRUE when a signature names this agent's directory and failed only
    * because the directory could not be had (an outage, a fetch limit, a
    * fetch already under way): such a signature may well be genuine.
+   *
+   * The directory itself, that is: the identifier's own URL. The same URL
+   * with a query added is the same identifier (draft section 5.5) but another
+   * URL to fetch, chosen by whoever sent the request, who can choose one
+   * that fails. That says nothing about the agent's directory.
    */
   public function awaitsDiscoveryOf(string $identifier): bool {
     foreach ($this->signatures as $result) {
-      if ($result->claimedAgent === $identifier && $result->reason->isDiscoveryFailure()) {
+      if ($result->claimedAgent === $identifier && $result->directoryUrl === $identifier && $result->reason->isDiscoveryFailure()) {
         return TRUE;
       }
     }

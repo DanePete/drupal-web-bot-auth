@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\web_bot_auth\Functional;
 
+// cspell:ignore Anfrage anerkannt nicht Signatur wurde
 use Drupal\web_bot_auth\Entity\KnownAgent;
 use Drupal\web_bot_auth\EventSubscriber\TerminateSubscriber;
 use Drupal\web_bot_auth\StackMiddleware\WebBotAuthMiddleware;
@@ -203,6 +204,47 @@ final class SignedRequestTest extends WebBotAuthBrowserTestBase {
       'Signature' => $denied['Signature'] . ', ' . $other['Signature'],
     ];
     $this->assertSame(403, $this->fetch('/web-bot-auth-test/plain', $both)->getStatusCode());
+  }
+
+  /**
+   * Refusals stay refusals on a site whose default language is not English.
+   *
+   * The middleware runs before Drupal puts the request on the request stack,
+   * and Interface Translation needs the current request the first time it
+   * meets a string.
+   */
+  public function testRefusalsOnTranslatedSite(): void {
+    $this->container->get('module_installer')->install(['language', 'locale']);
+    $this->rebuildContainer();
+    $this->container->get('entity_type.manager')->getStorage('configurable_language')->create([
+      'id' => 'de',
+      'label' => 'German',
+    ])->save();
+    $this->config('system.site')->set('default_langcode', 'de')->save();
+    $this->config('web_bot_auth.settings')->set('policy.invalid', 'block')->save();
+    $this->rebuildContainer();
+
+    $forged = $this->signedFor('/web-bot-auth-test/plain');
+    $forged['Signature'] = 'sig1=:' . base64_encode(str_repeat("\x01", 64)) . ':';
+    $refused = $this->fetch('/web-bot-auth-test/plain', $forged);
+    $this->assertSame(403, $refused->getStatusCode(), substr((string) $refused->getBody(), 0, 300));
+    $this->assertStringContainsString('The request signature could not be verified.', (string) $refused->getBody());
+    $this->assertStringContainsString('tag="web-bot-auth"', $refused->getHeaderLine('Accept-Signature'));
+
+    // The message is now known to Interface Translation, and translating it
+    // there changes what the next refusal says.
+    $storage = $this->container->get('locale.storage');
+    $source = $storage->findString(['source' => 'The request signature could not be verified.']);
+    $this->assertNotNull($source);
+    $storage->createTranslation([
+      'lid' => $source->getId(),
+      'language' => 'de',
+      'translation' => 'Die Signatur der Anfrage wurde nicht anerkannt.',
+    ])->save();
+    $this->container->get('cache_tags.invalidator')->invalidateTags(['locale']);
+    $translated = $this->fetch('/web-bot-auth-test/plain', $forged);
+    $this->assertSame(403, $translated->getStatusCode());
+    $this->assertStringContainsString('Die Signatur der Anfrage wurde nicht anerkannt.', (string) $translated->getBody());
   }
 
   /**

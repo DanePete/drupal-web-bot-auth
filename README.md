@@ -103,27 +103,46 @@ Auth* permission, which is marked as restricted.
 - **Policy.** For invalid signatures, for requests verified as an agent you
   deny, and for requests that use a known agent's User-Agent without its
   signature: *Record* keeps the result for reports and other code; *Refuse*
-  answers 403 with an `Accept-Signature` field before the page cache.
+  answers 403 with an `Accept-Signature` field before the page cache. The
+  field names everything this site requires (the components listed under
+  Verification and, when nonces are required, a nonce to sign with), so an
+  agent that signs as asked is accepted.
   Requests whose directory could not be fetched are never refused, not even
   by the User-Agent check. Also the flood event names that verified, exempt
   agents bypass.
 - **Logging and report.** Log nothing, the first failure of each kind per
   day, or every signed request; whether to count traffic; how many days of
-  counts to keep.
+  counts to keep. Log entries name the agent and the reason. They carry no
+  client address, URL or referrer: Drupal adds those to every other log
+  entry (the *Hostname* and *Location* of the database log), and this
+  module's entries are written without them.
 
 **Known agents** (`/admin/config/services/web-bot-auth/agents`) name agents
 by identifier. Each can be allowed or denied, exempted from the listed flood
 events, and given the User-Agent substrings it sends so impostors can be
 caught. Entering `https://agent.example` stores the identifier the verifier
 uses for it,
-`https://agent.example/.well-known/http-message-signatures-directory`.
+`https://agent.example/.well-known/http-message-signatures-directory`. A
+query or fragment is left out of the identifier, as the protocol says; a
+site's front page with one (`https://agent.example/?v=2`) is not accepted
+here, because without it the URL is the bare origin again.
 Cron keeps allowed known agents' directories cached, so their first request
 after a deploy cleared the caches still verifies.
 
 The User-Agent check treats a request as an impostor when it carries no
 signature from that agent, or only invalid ones, whatever the policy for
-invalid signatures says; a signature from the agent that could not be
-checked because its directory is unavailable gets the benefit of the doubt.
+invalid signatures says. A valid signature from some other agent does not
+change that: anyone can publish keys and sign as an agent of their own. A
+signature from the agent that could not be checked because its directory is
+unavailable gets the benefit of the doubt. That means the directory itself,
+at the identifier stored for the known agent; the same URL with a query
+added counts as the same agent once it verifies, but a failure to fetch it
+says nothing about the agent's directory, and earns no such benefit. When a
+User-Agent holds the strings of two known agents (`AcmeBot` and
+`AcmeBot-Images`), a signature from either makes it genuine. The whole
+header is examined, whatever its length. Switching verification off
+switches this check off too: with nothing verified, every request of the
+agents it protects would look like an impostor.
 List only strings of at least six characters that the agent sends on
 requests it always signs: a vendor that signs one product's traffic but not
 another's under a similar User-Agent would otherwise have the unsigned
@@ -343,7 +362,9 @@ The request path, in order:
    when enabled, are recorded only after a signature verifies, and only for
    known agents.
 6. **Policy** (`RequestPolicy`): the event first, then the configured
-   refusals; the result is stored on the request.
+   refusals; the result is stored on the request. The refusal text goes
+   through Interface Translation, in the site's default language (language
+   negotiation has not run yet).
 7. **After the response** (`TerminateSubscriber`): traffic counts and logs,
    so neither delays a response. Core sends no `kernel.terminate` for
    requests that never reach the kernel, which are page cache hits and this
@@ -354,8 +375,9 @@ Directory fetch limits, from draft section 6.7:
 
 - https on port 443 only; no credentials in the URL.
 - The host is canonicalized before anything else (lowercase, no trailing
-  dot, ASCII only, no numeric last label such as `127.1`), and the URL that
-  is fetched is rebuilt from that canonical host, never passed on as sent.
+  dot, ASCII only, no numeric last label such as `127.1` or `0x1`), and the
+  URL that is fetched is rebuilt from that canonical host, never passed on
+  as sent.
 - The name is resolved once, by the module's own stub resolver, within the
   connect timeout. Every address must be public unicast (private, loopback,
   link-local, CGNAT, documentation, multicast, reserved, local-use NAT64,
@@ -373,12 +395,18 @@ Directory fetch limits, from draft section 6.7:
 - One wall-clock deadline (3 seconds by default) covers the lookup, the
   connection and the transfer.
 - At most one fetch per request; one fetch per host at a time; no request
-  ever waits for another's fetch.
-- Per minute by default: 10 fetches per client address (an IPv6 /64), 60
+  ever waits for another's fetch. When a request's User-Agent claims a known
+  agent, a signature naming that agent's directory gets the fetch first,
+  wherever it stands among the request's signatures.
+- Per minute by default: 10 fetches per client address (an IPv6 /64; an
+  IPv4 address written as `::ffff:a.b.c.d` is that IPv4 address), 60
   site-wide for directories not on the known agents list, and 10 per known
   agent, counted separately so that made-up directories cannot use up a
-  known agent's. The flood identifiers are keyed with the site's hash salt,
-  so they do not reveal addresses.
+  known agent's. A known agent's counter is for its directory at the stored
+  identifier: the same URL with a query added is the same identifier (draft
+  section 5.5 leaves the query out of it) but another URL to fetch, and is
+  charged to the client that sent it. The flood identifiers are keyed with
+  the site's hash salt, so they do not reveal addresses.
 
 **Worst case added to a request.** One directory fetch, bounded by the
 fetch timeout (3 seconds by default) for lookup, connection and transfer
@@ -393,8 +421,11 @@ hours by default: a year-long `max-age` would keep a removed, possibly
 compromised key valid for a year, and `no-store` taken literally would mean
 an outbound fetch per signed request. Failures are cached negatively for at
 most five minutes (longer if `Retry-After` asks, up to that cap), per URL,
-and per host for DNS, connection and blocked-address failures, so random
-paths on one failing host cost one fetch.
+and per host when the host could not be reached at all (DNS, connection,
+TLS and blocked-address failures), so random paths on one failing host cost
+one fetch. A transfer that fails after the host answered, such as one URL
+that is slow to respond, is held against that URL only: otherwise naming a
+slow page on an agent's host would keep its directory from being refreshed.
 
 Storage: a cache bin (`cache_web_bot_auth`) for directories, on whatever
 cache backend the site uses; tables `web_bot_auth_traffic` (daily counts,

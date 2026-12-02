@@ -96,7 +96,8 @@ final class KeyDirectoryRepository {
    *   TRUE to refresh a fresh directory early because a signature named a
    *   key it lacks (draft section 5.4), at most once a minute.
    * @param bool $known
-   *   Whether the target is a known agent's, which has its own counter.
+   *   Whether the target is a known agent's, whose directory has its own
+   *   counter.
    *
    * @throws \Drupal\web_bot_auth\Directory\DirectoryException
    */
@@ -233,7 +234,11 @@ final class KeyDirectoryRepository {
       $ttl = min(self::MAX_NEGATIVE_TTL, max(1, $settings->negativeTtl, $e->retryAfter ?? 0));
       $record = ['until' => $now + $ttl, 'reason' => $e->reason->value];
       $this->cache->set($this->failureId($target), $record, $now + $ttl, [self::CACHE_TAG]);
-      if (in_array($e->reason, self::HOST_FAILURES, TRUE)) {
+      // A transfer that failed after the host answered (a URL that is slow
+      // to respond, say) is about that URL: were it held against the host,
+      // naming such a URL would keep every directory there from being
+      // fetched.
+      if (in_array($e->reason, self::HOST_FAILURES, TRUE) && !$e->reachedHost) {
         $this->cache->set($this->hostFailureId($target), $record, $now + $ttl, [self::CACHE_TAG]);
       }
       throw $e;
@@ -263,7 +268,11 @@ final class KeyDirectoryRepository {
    *   Flood identifier and limit per counter.
    */
   private function counters(DiscoveryTarget $target, string $client, bool $known, VerifierSettings $settings): array {
-    if ($known) {
+    // A known agent's counter is for its directory itself. The same URL with
+    // a query added is the same identifier (draft section 5.5) but another
+    // URL to fetch, and anyone can send any number of those: they are
+    // charged to whoever sent them, like any made-up directory.
+    if ($known && $target->fetchUrl === $target->identifier) {
       return [[self::floodId('agent:' . $target->identifier), $settings->clientFetchLimit]];
     }
     return [
@@ -276,12 +285,18 @@ final class KeyDirectoryRepository {
    * Returns the part of a client address one person is assumed to control.
    *
    * An IPv6 client usually has a whole /64 to rotate through, so that is
-   * what the per-client limit counts.
+   * what the per-client limit counts. An IPv4 client written as IPv6
+   * ("::ffff:192.0.2.1", as some proxies and dual-stack listeners report
+   * it) is that one IPv4 address: cut to a /64 it would share a counter with
+   * every other client reported that way.
    */
   private static function network(string $client): string {
     $packed = @inet_pton($client);
     if ($packed === FALSE || strlen($packed) !== 16) {
       return $client;
+    }
+    if (str_starts_with($packed, str_repeat("\0", 10) . "\xFF\xFF")) {
+      return (string) inet_ntop(substr($packed, 12));
     }
     return (string) inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
   }

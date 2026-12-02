@@ -263,6 +263,37 @@ final class DirectoryTest extends WebBotAuthKernelTestBase {
   }
 
   /**
+   * A known agent's own counter is for its own directory alone.
+   *
+   * The same URL with a query added is the same identifier (draft section
+   * 5.5), so anyone could otherwise spend the agent's fetches by sending
+   * queries, and keep its directory from being fetched or refreshed.
+   */
+  public function testKnownAgentCounter(): void {
+    $key = $this->generateAgentKey();
+    $this->serve(self::URL, $this->jwks([$key['jwk']]));
+    $repository = \Drupal::getContainer()->get(KeyDirectoryRepository::class);
+    $limit = $this->config('web_bot_auth.settings')->get('discovery.client_fetch_limit');
+    $this->assertSame(10, $limit);
+    $reasons = [];
+    for ($i = 0; $i <= $limit; $i++) {
+      try {
+        $repository->get(DiscoveryTarget::fromMemberValue(self::URL . '?' . $i), new FetchBudget('198.51.100.20'), FALSE, TRUE);
+      }
+      catch (DirectoryException $e) {
+        $reasons[] = $e->reason;
+      }
+    }
+    // They were the sender's own fetches, and the sender ran out of them.
+    $this->assertSame([...array_fill(0, $limit, Reason::HttpStatus), Reason::FetchRateLimited], $reasons);
+    $this->assertCount($limit, $this->fetches());
+    // The agent's directory is fetched as if none of that had happened.
+    $directory = $repository->get(DiscoveryTarget::fromMemberValue(self::URL), new FetchBudget('203.0.113.9'), FALSE, TRUE);
+    $this->assertNotNull($directory->key($key['thumbprint']));
+    $this->assertCount($limit + 1, $this->fetches());
+  }
+
+  /**
    * An IPv6 client's whole /64 shares one per-client counter.
    */
   public function testClientNetworks(): void {
@@ -280,6 +311,31 @@ final class DirectoryTest extends WebBotAuthKernelTestBase {
       }
     }
     $this->assertSame([Reason::HttpStatus, Reason::HttpStatus, Reason::FetchRateLimited, Reason::HttpStatus], $reasons);
+  }
+
+  /**
+   * An IPv4 client written as IPv6 is still one IPv4 client.
+   *
+   * Some proxies and dual-stack listeners report "::ffff:198.51.100.1". Cut
+   * to a /64 like an IPv6 address, every such client would share one
+   * counter, and one of them could use up the fetches of all.
+   */
+  public function testMappedIpv4Clients(): void {
+    $this->configure([
+      'discovery' => ['client_fetch_limit' => 1] + $this->config('web_bot_auth.settings')->get('discovery'),
+    ]);
+    $repository = \Drupal::getContainer()->get(KeyDirectoryRepository::class);
+    $reasons = [];
+    foreach (['::ffff:198.51.100.1', '::ffff:203.0.113.9', '198.51.100.1', '0:0:0:0:0:ffff:cb00:7109'] as $index => $client) {
+      try {
+        $repository->get(DiscoveryTarget::fromMemberValue('https://m' . $index . '.example'), new FetchBudget($client));
+      }
+      catch (DirectoryException $e) {
+        $reasons[] = $e->reason;
+      }
+    }
+    // Two clients, each fetching once, then each again in another spelling.
+    $this->assertSame([Reason::HttpStatus, Reason::HttpStatus, Reason::FetchRateLimited, Reason::FetchRateLimited], $reasons);
   }
 
   /**

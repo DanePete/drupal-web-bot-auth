@@ -91,15 +91,20 @@ class RequestVerifier implements RequestVerifierInterface {
    */
   public function verify(Request $request): RequestVerification {
     $verification = $this->verifySignatures($request);
-    $claim = $this->claims->match($request->headers->get('User-Agent'));
-    // A signature from the claimed agent that could not be checked (its
-    // directory is down, or not fetched yet) gives the request the benefit
-    // of the doubt: unverified is never treated as forged. Any other
-    // signature, unverifiable or not, does not.
-    if ($claim !== NULL && !$verification->isVerifiedAs($claim[1]) && !$verification->awaitsDiscoveryOf($claim[1])) {
-      $verification = $verification->withImpostor($claim[0]);
+    // A User-Agent may hold the strings of more than one known agent
+    // ("AcmeBot" inside "AcmeBot-Images"): it is genuine when the request
+    // is signed by any of them.
+    $claims = $this->claims->matchAll($request->headers->get('User-Agent'));
+    foreach ($claims as [, $identifier]) {
+      // A signature from the claimed agent that could not be checked (its
+      // directory is down, or not fetched yet) gives the request the benefit
+      // of the doubt: unverified is never treated as forged. Any other
+      // signature, unverifiable or not, does not.
+      if ($verification->isVerifiedAs($identifier) || $verification->awaitsDiscoveryOf($identifier)) {
+        return $verification;
+      }
     }
-    return $verification;
+    return $claims === [] ? $verification : $verification->withImpostor($claims[0][0]);
   }
 
   /**
@@ -156,10 +161,53 @@ class RequestVerifier implements RequestVerifierInterface {
     $budget = new FetchBudget((string) $request->getClientIp());
     $parses = $this->parseCache();
     $results = [];
-    foreach ($candidates as $label => $member) {
-      $results[] = $this->verifySignature((string) $label, $member, $inputs, $signatures, $agentHeader, $message, $settings, $budget, $parses);
+    foreach ($this->verificationOrder($request, array_keys($candidates), $agentHeader) as $label) {
+      $results[$label] = $this->verifySignature($label, $candidates[$label], $inputs, $signatures, $agentHeader, $message, $settings, $budget, $parses);
     }
-    return new RequestVerification($results);
+    // Reported in header order, whatever order they were verified in.
+    return new RequestVerification(array_map(static fn (int|string $label): SignatureResult => $results[(string) $label], array_keys($candidates)));
+  }
+
+  /**
+   * Returns the labels in the order their signatures are verified.
+   *
+   * The request's one directory fetch goes first to a signature that names
+   * the directory of an agent its User-Agent claims to be. Left in header
+   * order, a signature placed ahead of it could use the fetch up, and the
+   * claim would stay "not checked yet" (and so given the benefit of the
+   * doubt) for as long as its sender liked.
+   *
+   * @param \Symfony\Component\HttpFoundation\Request $request
+   *   The request.
+   * @param list<int|string> $labels
+   *   The labels of the Web Bot Auth signatures, in header order.
+   * @param array{form: string, members: array<string, string|null>} $agentHeader
+   *   The parsed Signature-Agent header.
+   *
+   * @return list<string>
+   *   The labels, those naming a claimed agent's own directory first.
+   */
+  protected function verificationOrder(Request $request, array $labels, array $agentHeader): array {
+    $labels = array_map('strval', $labels);
+    if (count($labels) < 2) {
+      return $labels;
+    }
+    $claimed = array_column($this->claims->matchAll($request->headers->get('User-Agent')), 1);
+    if ($claimed === []) {
+      return $labels;
+    }
+    $first = [];
+    $rest = [];
+    foreach ($labels as $label) {
+      $named = self::claimedTarget($label, $agentHeader);
+      if ($named !== NULL && $named->fetchUrl === $named->identifier && in_array($named->identifier, $claimed, TRUE)) {
+        $first[] = $label;
+      }
+      else {
+        $rest[] = $label;
+      }
+    }
+    return [...$first, ...$rest];
   }
 
   /**
@@ -190,7 +238,7 @@ class RequestVerifier implements RequestVerifierInterface {
     $expires = NULL;
     // Known before any check, so failures can be reported against the
     // agent they claim to come from (as a claim, never as attribution).
-    $claimed = self::claimedIdentifier($label, $agentHeader);
+    $named = self::claimedTarget($label, $agentHeader);
     try {
       try {
         $input = SignatureInput::fromMember($label, $member);
@@ -282,10 +330,10 @@ class RequestVerifier implements RequestVerifierInterface {
         }
       }
 
-      return new SignatureResult($label, Reason::Verified, $target->identifier, $target->identifier, $keyId, $algorithm, $created, $expires, $domainBound, $known === NULL ? NULL : (string) $known->id());
+      return new SignatureResult($label, Reason::Verified, $target->identifier, $target->identifier, $keyId, $algorithm, $created, $expires, $domainBound, $known === NULL ? NULL : (string) $known->id(), '', $target->fetchUrl);
     }
     catch (VerificationFailure $failure) {
-      return new SignatureResult($label, $failure->reason, NULL, $claimed, $keyId, NULL, $created, $expires, FALSE, NULL, $failure->getMessage());
+      return new SignatureResult($label, $failure->reason, NULL, $named?->identifier, $keyId, NULL, $created, $expires, FALSE, NULL, $failure->getMessage(), $named?->fetchUrl);
     }
   }
 
@@ -418,6 +466,18 @@ class RequestVerifier implements RequestVerifierInterface {
    *   The parsed Signature-Agent header.
    */
   protected static function claimedIdentifier(string $label, array $agentHeader): ?string {
+    return self::claimedTarget($label, $agentHeader)?->identifier;
+  }
+
+  /**
+   * Returns the directory a signature names, if it names a usable one.
+   *
+   * @param string $label
+   *   The signature label.
+   * @param array{form: string, members: array<string, string|null>} $agentHeader
+   *   The parsed Signature-Agent header.
+   */
+  protected static function claimedTarget(string $label, array $agentHeader): ?DiscoveryTarget {
     $url = match ($agentHeader['form']) {
       'dictionary' => $agentHeader['members'][$label] ?? NULL,
       'legacy' => $agentHeader['members'][''] ?? NULL,
@@ -427,7 +487,7 @@ class RequestVerifier implements RequestVerifierInterface {
       return NULL;
     }
     try {
-      return DiscoveryTarget::fromMemberValue($url)->identifier;
+      return DiscoveryTarget::fromMemberValue($url);
     }
     catch (InvalidAgentUrlException) {
       return NULL;

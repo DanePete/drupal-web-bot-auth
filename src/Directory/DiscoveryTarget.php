@@ -96,10 +96,22 @@ final class DiscoveryTarget {
   /**
    * Normalizes an identifier typed by an administrator.
    *
+   * The result is stored, and normalized again whenever its known agent is
+   * saved, imported or has its directory warmed, so it has to read back as
+   * itself. One kind of URL does not: a site's front page reached through a
+   * query or fragment ("https://agent.example/?v=2") has the identifier
+   * "https://agent.example/", which read again is a bare origin and stands
+   * for the well-known directory. Stored, it would turn into another agent's
+   * identifier at the next save, so it is refused here.
+   *
    * @throws \Drupal\web_bot_auth\Directory\InvalidAgentUrlException
    */
   public static function normalizeIdentifier(string $value): string {
-    return self::fromMemberValue(trim($value))->identifier;
+    $identifier = self::fromMemberValue(trim($value))->identifier;
+    if (self::fromMemberValue($identifier)->identifier !== $identifier) {
+      throw new InvalidAgentUrlException("A site's front page with a query or fragment cannot be stored as an identifier: enter the origin alone, or the full URL of the key set.");
+    }
+    return $identifier;
   }
 
   /**
@@ -107,8 +119,9 @@ final class DiscoveryTarget {
    *
    * Lowercase, without the root label's trailing dot, ASCII only (an
    * internationalized name must arrive in its "xn--" form, which needs no
-   * conversion), and never a numeric last label, which inet_aton() and cURL
-   * read as an IPv4 address ("127.1", "0x7f.1").
+   * conversion), and never a numeric last label, decimal or hexadecimal,
+   * which inet_aton() and cURL read as an IPv4 address ("127.1", "0x7f.1",
+   * "0x7f.0.0.0x1"). No top-level domain looks like a number.
    */
   private static function normalizeHost(string $host): string {
     $host = strtolower($host);
@@ -130,7 +143,7 @@ final class DiscoveryTarget {
     if (strlen($host) > 253 || preg_match('/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/', $host) !== 1) {
       throw new InvalidAgentUrlException('The agent URL host is not a valid public DNS name.');
     }
-    if (ctype_digit(substr($host, (int) strrpos($host, '.') + 1))) {
+    if (preg_match('/^(?:\d+|0x[0-9a-f]*)$/D', substr($host, (int) strrpos($host, '.') + 1)) === 1) {
       throw new InvalidAgentUrlException('The agent URL host is a numeric address in a form other than dotted quad.');
     }
     return $host;

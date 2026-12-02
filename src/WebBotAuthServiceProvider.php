@@ -48,7 +48,11 @@ final class WebBotAuthServiceProvider extends ServiceProviderBase {
   public static function compileClaims(StorageInterface $storage): array {
     $settings = self::withOverrides('web_bot_auth.settings', $storage->read('web_bot_auth.settings') ?: []);
     $action = $settings['policy']['unsigned_claims'] ?? ClaimMatcher::ACTION_OFF;
-    if (!in_array($action, [ClaimMatcher::ACTION_TAG, ClaimMatcher::ACTION_BLOCK], TRUE)) {
+    // With verification switched off nothing is ever verified, so nobody
+    // could be told from an impostor: the check would turn away every
+    // request of the agents it is there to protect.
+    $checked = in_array($action, [ClaimMatcher::ACTION_TAG, ClaimMatcher::ACTION_BLOCK], TRUE);
+    if (!$checked || ($settings['enabled'] ?? TRUE) !== TRUE) {
       return ['action' => ClaimMatcher::ACTION_OFF, 'agents' => []];
     }
     $agents = [];

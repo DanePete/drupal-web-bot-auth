@@ -93,6 +93,7 @@ final class DirectoryFetcher implements DirectoryFetcherInterface {
     $sink = new BoundedSink($settings->maxBytes);
     $headerFailure = NULL;
     $connectedTo = NULL;
+    $reachedHost = FALSE;
     $options = [
       'timeout' => $remaining,
       'connect_timeout' => min($settings->connectTimeout, $remaining),
@@ -102,6 +103,14 @@ final class DirectoryFetcher implements DirectoryFetcherInterface {
       'cookies' => FALSE,
       'protocols' => ['https'],
       'sink' => $sink,
+      'on_stats' => static function (TransferStats $stats) use (&$connectedTo, &$reachedHost): void {
+        $ip = $stats->getHandlerStat('primary_ip');
+        $connectedTo = is_string($ip) && $ip !== '' ? $ip : NULL;
+        // Once TLS is negotiated the host has answered, whatever becomes
+        // of the transfer: a failure after that is about this URL.
+        $handshake = $stats->getHandlerStat('appconnect_time');
+        $reachedHost = is_numeric($handshake) && $handshake > 0;
+      },
       'on_headers' => function (ResponseInterface $response) use (&$headerFailure, $settings, $target): void {
         $headerFailure = $this->checkHeaders($response, $settings->maxBytes, $target);
         if ($headerFailure !== NULL) {
@@ -119,10 +128,6 @@ final class DirectoryFetcher implements DirectoryFetcherInterface {
       // an empty host and port in CONNECT_TO match every connection, and an
       // address needs no lookup, so cURL never resolves anything.
       $options['curl'][CURLOPT_CONNECT_TO] = ['::' . self::bracketed($address) . ':' . $this->port];
-      $options['on_stats'] = static function (TransferStats $stats) use (&$connectedTo): void {
-        $ip = $stats->getHandlerStat('primary_ip');
-        $connectedTo = is_string($ip) && $ip !== '' ? $ip : NULL;
-      };
       if (defined('CURLOPT_PREREQFUNCTION')) {
         // PHP 8.4+: refuse to send the request over any other connection.
         // Constants by name, so the code still loads on PHP 8.3.
@@ -143,7 +148,7 @@ final class DirectoryFetcher implements DirectoryFetcherInterface {
       if ($sink->overflowed()) {
         throw new DirectoryException(Reason::TooLarge, 'The directory exceeded the size limit.', NULL, $e);
       }
-      throw new DirectoryException(Reason::ConnectionFailed, self::summarize($e->getMessage()), NULL, $e);
+      throw new DirectoryException(Reason::ConnectionFailed, self::summarize($e->getMessage()), NULL, $e, $reachedHost);
     }
 
     if (!$proxied && $connectedTo !== NULL && !self::sameAddress($connectedTo, $address)) {

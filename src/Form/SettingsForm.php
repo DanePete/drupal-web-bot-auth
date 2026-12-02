@@ -60,7 +60,7 @@ final class SettingsForm extends ConfigFormBase {
     $form['verification']['enabled'] = [
       '#type' => 'checkbox',
       '#title' => $this->t('Verify Web Bot Auth signatures'),
-      '#description' => $this->t('When off, signed requests are treated like any other request.'),
+      '#description' => $this->t("When off, signed requests are treated like any other request, and the check for requests using a known agent's User-Agent is off too."),
       '#config_target' => new ConfigTarget('web_bot_auth.settings', 'enabled', toConfig: $bool),
     ];
     $form['verification']['clock_skew'] = [

@@ -40,6 +40,12 @@ final class VerificationUnitTest extends UnitTestCase {
     $this->assertFalse(RequestVerification::unsigned()->isSigned());
     $this->assertSame(Outcome::Unverified, (new RequestVerification([$unverified]))->outcome());
     $this->assertSame(Outcome::Invalid, (new RequestVerification([$unverified, $invalid]))->outcome());
+    // The reason given is the one behind the outcome given: reports and logs
+    // pair them, and "invalid: the directory host does not resolve" would
+    // send an operator looking in the wrong place.
+    $mixed = new RequestVerification([$unverified, $invalid]);
+    $this->assertSame($invalid, $mixed->primary());
+    $this->assertSame(Reason::BadSignature, $mixed->reason());
     $both = new RequestVerification([$invalid, $verified, $unverified]);
     $this->assertSame(Outcome::Verified, $both->outcome());
     $this->assertSame($verified, $both->primary());
@@ -51,6 +57,25 @@ final class VerificationUnitTest extends UnitTestCase {
     $this->assertSame(Outcome::Invalid, (new RequestVerification([], Reason::MalformedHeaders))->outcome());
     $this->assertSame(Reason::MalformedHeaders, (new RequestVerification([], Reason::MalformedHeaders))->reason());
     $this->assertSame('alpha', RequestVerification::unsigned()->withImpostor('alpha')->impostorOf);
+  }
+
+  /**
+   * A signature awaits discovery only of the agent's own directory.
+   */
+  public function testAwaitsDiscovery(): void {
+    $directory = 'https://acme.example/jwks';
+    $down = new SignatureResult('a', Reason::ConnectionFailed, NULL, $directory, directoryUrl: $directory);
+    $this->assertTrue((new RequestVerification([$down]))->awaitsDiscoveryOf($directory));
+    $this->assertFalse((new RequestVerification([$down]))->awaitsDiscoveryOf('https://other.example/jwks'));
+    // The same identifier, but another URL to fetch (draft section 5.5 drops
+    // the query from the identifier only): whoever sends the request picks
+    // it, and can pick one that fails.
+    $variant = new SignatureResult('a', Reason::ConnectionFailed, NULL, $directory, directoryUrl: $directory . '?v=2');
+    $this->assertFalse((new RequestVerification([$variant]))->awaitsDiscoveryOf($directory));
+    // A directory that was had, and a signature that failed against it.
+    $forged = new SignatureResult('a', Reason::BadSignature, NULL, $directory, directoryUrl: $directory);
+    $this->assertFalse((new RequestVerification([$forged]))->awaitsDiscoveryOf($directory));
+    $this->assertTrue((new RequestVerification([$forged, $down]))->awaitsDiscoveryOf($directory));
   }
 
   /**
@@ -80,6 +105,27 @@ final class VerificationUnitTest extends UnitTestCase {
     $this->assertSame(['acme', 'https://acme.example/jwks'], $claims->match('Mozilla/5.0 (compatible; AcmeBot/2.1)'));
     $this->assertNull($claims->match('Mozilla/5.0'));
     $this->assertNull($claims->match(NULL));
+    $this->assertSame([['acme', 'https://acme.example/jwks']], $claims->matchAll('Mozilla/5.0 (compatible; AcmeBot/2.1)'));
+    // However much comes before it: a User-Agent examined only so far would
+    // let anyone borrow the name by padding the header.
+    $this->assertSame(['acme', 'https://acme.example/jwks'], $claims->match(str_repeat('Mozilla/5.0 (compatible) ', 80) . 'AcmeBot/2.1'));
+    $this->assertNull($claims->match(str_repeat('Mozilla/5.0 (compatible) ', 80)));
+    $this->assertSame([], $claims->matchAll('Mozilla/5.0'));
+    $this->assertSame([], $claims->matchAll(NULL));
+    // One agent's string inside another's: the User-Agent claims both.
+    $overlapping = new ClaimMatcher([
+      'action' => 'block',
+      'agents' => [
+        'acme' => ['identifier' => 'https://acme.example/jwks', 'patterns' => ['acmebot']],
+        'acme_images' => ['identifier' => 'https://images.acme.example/jwks', 'patterns' => ['acmebot-images']],
+      ],
+    ]);
+    $this->assertSame([
+      ['acme', 'https://acme.example/jwks'],
+      ['acme_images', 'https://images.acme.example/jwks'],
+    ], $overlapping->matchAll('AcmeBot-Images/1.0'));
+    $this->assertSame([['acme', 'https://acme.example/jwks']], $overlapping->matchAll('AcmeBot/1.0'));
+    $this->assertSame(['acme', 'https://acme.example/jwks'], $overlapping->match('AcmeBot-Images/1.0'));
     $this->assertFalse((new ClaimMatcher([
       'action' => 'off',
       'agents' => ['acme' => ['identifier' => 'x', 'patterns' => ['acme']]],

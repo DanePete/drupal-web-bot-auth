@@ -20,11 +20,6 @@ final class ClaimMatcher {
   public const ACTION_BLOCK = 'block';
 
   /**
-   * Longest User-Agent examined; anything longer is truncated first.
-   */
-  private const MAX_USER_AGENT = 1024;
-
-  /**
    * The action for impostors.
    */
   public readonly string $action;
@@ -74,25 +69,45 @@ final class ClaimMatcher {
    * Returns the known agent a User-Agent claims to be, if any.
    *
    * @return array{0: string, 1: string}|null
-   *   The known agent ID and its identifier, or NULL.
+   *   The known agent ID and its identifier, or NULL. The first one, when
+   *   the User-Agent holds the strings of several.
    */
   public function match(?string $userAgent): ?array {
+    return $this->matchAll($userAgent)[0] ?? NULL;
+  }
+
+  /**
+   * Returns every known agent a User-Agent claims to be.
+   *
+   * One agent's string may sit inside another's ("AcmeBot" in
+   * "AcmeBot-Images"), so a User-Agent can claim more than one, and is
+   * genuine when the request is signed by any of them.
+   *
+   * @return list<array{0: string, 1: string}>
+   *   The known agent ID and identifier of each, in known agent ID order.
+   */
+  public function matchAll(?string $userAgent): array {
     if ($userAgent === NULL || $userAgent === '' || !$this->isActive() || $this->prefilter === NULL) {
-      return NULL;
+      return [];
     }
-    $userAgent = substr($userAgent, 0, self::MAX_USER_AGENT);
-    if (preg_match($this->prefilter, $userAgent) !== 1) {
-      return NULL;
+    // The whole header is examined, however long the web server let it be:
+    // looking only so far in would let anyone borrow an agent's name by
+    // padding the header. Only a definite "no" from the prefilter ends the
+    // check; should PCRE give up instead, the plain scan below decides.
+    if (preg_match($this->prefilter, $userAgent) === 0) {
+      return [];
     }
     $userAgent = strtolower($userAgent);
+    $matches = [];
     foreach ($this->agents as $id => $agent) {
       foreach ($agent['patterns'] as $pattern) {
         if (str_contains($userAgent, $pattern)) {
-          return [(string) $id, $agent['identifier']];
+          $matches[] = [(string) $id, $agent['identifier']];
+          break;
         }
       }
     }
-    return NULL;
+    return $matches;
   }
 
 }

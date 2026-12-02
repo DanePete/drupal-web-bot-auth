@@ -40,6 +40,10 @@ final class SignatureResult {
    *   The configured known agent the identifier matches, if any.
    * @param string $detail
    *   A short technical explanation, safe to log.
+   * @param string|null $directoryUrl
+   *   The URL the signature named for its keys, as it would be fetched. It
+   *   equals the claimed identifier unless the request added a query, which
+   *   draft section 5.5 leaves out of the identifier but not of the fetch.
    */
   public function __construct(
     public readonly string $label,
@@ -53,6 +57,7 @@ final class SignatureResult {
     public readonly bool $domainBound = FALSE,
     public readonly ?string $knownAgentId = NULL,
     public readonly string $detail = '',
+    public readonly ?string $directoryUrl = NULL,
   ) {}
 
   /**

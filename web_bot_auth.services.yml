@@ -11,9 +11,15 @@ services:
     autoconfigure: true
     autowire: true
 
+  # Core's logger channel adds the client address, the URL and the referrer
+  # of the current request to every entry, and the database log stores them.
+  # This module's entries are about agents, not clients, so its channel is
+  # told of no request.
   logger.channel.web_bot_auth:
     parent: logger.channel_base
     arguments: ['web_bot_auth']
+    calls:
+      - [setRequestStack, [null]]
 
   cache.web_bot_auth:
     class: Drupal\Core\Cache\CacheBackendInterface

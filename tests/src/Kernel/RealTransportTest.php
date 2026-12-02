@@ -12,7 +12,9 @@ use Drupal\web_bot_auth\Directory\BoundedDnsResolver;
 use Drupal\web_bot_auth\Directory\DirectoryException;
 use Drupal\web_bot_auth\Directory\DirectoryFetcher;
 use Drupal\web_bot_auth\Directory\DiscoveryTarget;
+use Drupal\web_bot_auth\Directory\FetchBudget;
 use Drupal\web_bot_auth\Directory\KeyDirectory;
+use Drupal\web_bot_auth\Directory\KeyDirectoryRepository;
 use Drupal\web_bot_auth\Verification\Reason;
 use GuzzleHttp\Client;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -218,6 +220,61 @@ final class RealTransportTest extends KernelTestBase {
     $slow = $this->failure('https://agent.test/slow');
     $this->assertSame(Reason::ConnectionFailed, $slow->reason);
     $this->assertMatchesRegularExpression('/timed out|cURL error 28/i', $slow->getMessage());
+  }
+
+  /**
+   * A URL that answers too slowly says nothing about its host's other URLs.
+   *
+   * Otherwise naming one slow page on an agent's host would keep that
+   * agent's directory from being fetched for the next five minutes, and
+   * anyone could do it again as often as they liked.
+   */
+  public function testSlowUrlDoesNotBackOffItsHost(): void {
+    $this->assertSame(Reason::ConnectionFailed, $this->get('https://agent.test/slow'));
+    // The server answers one connection at a time: wait, on the condition
+    // and bounded, until it is done with the slow one.
+    $deadline = microtime(TRUE) + 15;
+    do {
+      try {
+        $this->fetch('https://agent.test/jwks');
+        $free = TRUE;
+      }
+      catch (DirectoryException) {
+        $free = FALSE;
+      }
+    } while (!$free && microtime(TRUE) < $deadline);
+    $this->assertTrue($free, 'The test server did not come back.');
+
+    // The slow URL is not tried again for a while; the directory beside it
+    // is fetched as usual.
+    $this->assertSame(Reason::DiscoveryBackoff, $this->get('https://agent.test/slow'));
+    $directory = $this->get('https://agent.test/jwks');
+    $this->assertInstanceOf(KeyDirectory::class, $directory);
+    $this->assertNotNull($directory->key($this->key['thumbprint']));
+
+    // A host that cannot be reached at all (here: its certificate is for
+    // another name) is still backed off as a whole, without a second try.
+    $this->assertSame(Reason::ConnectionFailed, $this->get('https://other.test/one'));
+    $served = count($this->served());
+    $this->assertSame(Reason::DiscoveryBackoff, $this->get('https://other.test/two'));
+    $this->assertCount($served, $this->served());
+  }
+
+  /**
+   * Gets a directory through the repository, as a request would.
+   *
+   * @phpstan-impure
+   *
+   * @return \Drupal\web_bot_auth\Directory\KeyDirectory|\Drupal\web_bot_auth\Verification\Reason
+   *   The directory, or why it could not be had.
+   */
+  private function get(string $url): KeyDirectory|Reason {
+    try {
+      return \Drupal::getContainer()->get(KeyDirectoryRepository::class)->get(DiscoveryTarget::fromMemberValue($url), new FetchBudget('198.51.100.20'));
+    }
+    catch (DirectoryException $e) {
+      return $e->reason;
+    }
   }
 
 }
