@@ -164,6 +164,8 @@ final class DirectoryTest extends WebBotAuthKernelTestBase {
    * Caching, refresh, stale use and negative caching.
    */
   public function testCaching(): void {
+    // Kept through outages as a known agent's directory (see below).
+    KnownAgent::create(['id' => 'agent', 'label' => 'Agent', 'identifier' => 'https://agent.example'])->save();
     $key = $this->generateAgentKey();
     $this->serve(self::URL, $this->jwks([$key['jwk']]), ['Cache-Control' => 'max-age=600']);
     $this->get();
@@ -193,6 +195,41 @@ final class DirectoryTest extends WebBotAuthKernelTestBase {
     FrozenTime::$now += 600 + 86400 + 1;
     $this->serve(self::URL, '', [], 500);
     $this->assertSame(Reason::HttpStatus, $this->failure());
+  }
+
+  /**
+   * Only known agents' directories outlive their freshness.
+   *
+   * Anyone can name directories of their own making, as many as the fetch
+   * limits allow; kept for the stale period too, they would fill the cache
+   * for two days at a time.
+   */
+  public function testOnlyKnownDirectoriesKeptStale(): void {
+    KnownAgent::create(['id' => 'agent', 'label' => 'Agent', 'identifier' => 'https://agent.example'])->save();
+    $key = $this->generateAgentKey();
+    $unknown = 'https://stranger.example/.well-known/http-message-signatures-directory';
+    $query = self::URL . '?v=2';
+    foreach ([self::URL, $unknown, $query] as $url) {
+      $this->serve($url, $this->jwks([$key['jwk']]), ['Cache-Control' => 'max-age=600']);
+      $this->get($url);
+    }
+    $cache = \Drupal::getContainer()->get('cache.web_bot_auth');
+    $expire = function (string $url) use ($cache): int {
+      $item = $cache->get('directory:' . hash('sha256', $url));
+      $this->assertIsObject($item);
+      return (int) $item->expire;
+    };
+    $this->assertSame(FrozenTime::$now + 600, $expire($unknown));
+    $this->assertSame(FrozenTime::$now + 600, $expire($query), 'A known URL with a query added is anyone\'s.');
+    $this->assertSame(FrozenTime::$now + 600 + 86400, $expire(self::URL));
+
+    FrozenTime::$now += 601;
+    foreach ([self::URL, $unknown, $query] as $url) {
+      $this->serve($url, '', [], 503);
+    }
+    $this->assertNotNull($this->get()->key($key['thumbprint']), 'The known agent keeps its keys through the outage.');
+    $this->assertSame(Reason::HttpStatus, $this->failure($unknown));
+    $this->assertSame(Reason::HttpStatus, $this->failure($query));
   }
 
   /**
@@ -461,6 +498,34 @@ final class DirectoryTest extends WebBotAuthKernelTestBase {
       $targets[] = DiscoveryTarget::fromMemberValue('https://' . $host . '.example');
     }
     $this->assertSame(2, $repository->warm($targets, 2));
+  }
+
+  /**
+   * Every known agent gets its turn, however many there are.
+   *
+   * With hourly cron and hour-long directories every agent needs warming at
+   * every run, so a fixed order would refresh the same few each time and
+   * never reach the others.
+   */
+  public function testWarmReachesEveryAgent(): void {
+    $key = $this->generateAgentKey();
+    $urls = [];
+    foreach (range('a', 'g') as $letter) {
+      KnownAgent::create([
+        'id' => 'agent_' . $letter,
+        'label' => 'Agent ' . $letter,
+        'identifier' => 'https://' . $letter . '.example',
+      ])->save();
+      $url = 'https://' . $letter . '.example/.well-known/http-message-signatures-directory';
+      $this->serve($url, $this->jwks([$key['jwk']]), ['Cache-Control' => 'max-age=3600']);
+      $urls[] = $url;
+    }
+    \Drupal::getContainer()->get('cron')->run();
+    FrozenTime::$now += 3600;
+    \Drupal::getContainer()->get('cron')->run();
+    $fetched = array_unique(array_column($this->fetches(), 'url'));
+    sort($fetched);
+    $this->assertSame($urls, $fetched, 'Two runs of five fetches reach all seven agents.');
   }
 
   /**

@@ -25,10 +25,7 @@ final class AlgorithmResolver {
   public static function resolve(?string $alg, Jwk $key): Algorithm {
     $candidates = $key->algorithms();
     if ($alg !== NULL) {
-      $algorithm = Algorithm::tryFrom($alg);
-      if ($algorithm === NULL) {
-        throw new VerificationFailure(str_starts_with($alg, 'hmac') ? Reason::SymmetricAlgorithm : Reason::UnsupportedAlgorithm);
-      }
+      $algorithm = self::named($alg);
       if (!in_array($algorithm, $candidates, TRUE)) {
         throw new VerificationFailure(Reason::AlgorithmMismatch);
       }
@@ -38,6 +35,19 @@ final class AlgorithmResolver {
       throw new VerificationFailure(Reason::AlgorithmUndetermined);
     }
     return $candidates[0];
+  }
+
+  /**
+   * Returns the algorithm an "alg" parameter names, if this site verifies it.
+   *
+   * Needs no key, so a signature that could never verify is refused before
+   * its directory is fetched.
+   *
+   * @throws \Drupal\web_bot_auth\Verification\VerificationFailure
+   *   When the algorithm is a shared-secret one or not supported.
+   */
+  public static function named(string $alg): Algorithm {
+    return Algorithm::tryFrom($alg) ?? throw new VerificationFailure(str_starts_with($alg, 'hmac') ? Reason::SymmetricAlgorithm : Reason::UnsupportedAlgorithm);
   }
 
 }

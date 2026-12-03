@@ -50,9 +50,13 @@ class TrafficRecorder {
    */
   public function record(RequestVerification $verification): void {
     $day = (int) gmdate('Ymd', $this->time->getRequestTime());
-    if ($verification->impostorOf !== NULL) {
+    // One row per request, so totals count requests. A failed signature is
+    // the stronger evidence, so it wins over a borrowed User-Agent; any other
+    // impostor, signed or not, is counted as the impostor it is.
+    if ($verification->impostorOf !== NULL && $verification->outcome() !== Outcome::Invalid) {
       $agent = $this->agentRegistry->load($verification->impostorOf)?->getIdentifier() ?? '';
       $this->increment($day, $agent, $agent !== '', self::IMPOSTOR, Reason::Impostor->value);
+      return;
     }
     if (!$verification->isSigned()) {
       return;

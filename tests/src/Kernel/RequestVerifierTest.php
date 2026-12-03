@@ -26,6 +26,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Verifies requests end to end: headers, directory fetch, signature, policy.
@@ -231,6 +232,15 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
   }
 
   /**
+   * An algorithm that can never verify is refused before any fetch.
+   */
+  public function testUnusableAlgorithmNeedsNoFetch(): void {
+    $this->assertSame(Reason::SymmetricAlgorithm, $this->verify($this->signedHeaders($this->key, self::AGENT, ['alg' => 'hmac-sha256']))->reason());
+    $this->assertSame(Reason::UnsupportedAlgorithm, $this->verify($this->signedHeaders($this->key, self::AGENT, ['alg' => 'rsa-sha1']))->reason());
+    $this->assertSame([], $this->fetches());
+  }
+
+  /**
    * A key added during a rotation is picked up without waiting for the TTL.
    */
   public function testRotationRefetch(): void {
@@ -278,6 +288,24 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
 
     $this->configure(['replay_protection' => 'nonce_required']);
     $this->assertSame(Reason::NonceRequired, $this->verify($this->signedHeaders($this->key, self::AGENT))->reason());
+  }
+
+  /**
+   * Verifying a request again does not count its own nonce as a replay.
+   *
+   * The middleware verifies every signed request; code that then asks the
+   * verifier about the same request, as the API invites, must get the same
+   * answer, not "Nonce was already used".
+   */
+  public function testSameRequestVerifiedTwice(): void {
+    KnownAgent::create(['id' => 'acme', 'label' => 'Acme', 'identifier' => self::AGENT])->save();
+    $request = $this->request($this->signedHeaders($this->key, self::AGENT, ['nonce' => 'once']));
+    $verifier = \Drupal::getContainer()->get(RequestVerifierInterface::class);
+    $this->assertTrue($verifier->verify($request)->isVerified());
+    $this->assertTrue($verifier->verify($request)->isVerified());
+    // A copy sent again is still a replay.
+    $copy = $this->request($this->signedHeaders($this->key, self::AGENT, ['nonce' => 'once']));
+    $this->assertSame(Reason::ReplayedNonce, $verifier->verify($copy)->reason());
   }
 
   /**
@@ -401,7 +429,12 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
 
     // More components than that in all is refused before any parsing.
     $inputs[0] = str_replace('"@authority"', '"@authority" "@method"', $inputs[0]);
-    $request->headers->set('Signature-Input', implode(', ', $inputs));
+    $request = $this->request([
+      'Priority' => $priority,
+      'Signature-Agent' => implode(', ', $agents),
+      'Signature-Input' => implode(', ', $inputs),
+      'Signature' => implode(', ', $signatures),
+    ]);
     $verifier->lastParses = NULL;
     $this->assertSame(Reason::OversizedHeaders, $verifier->verify($request)->reason());
     $this->assertNull($verifier->lastParses);
@@ -445,6 +478,37 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
   }
 
   /**
+   * A covered Content-Digest is checked against the body (RFC 9421 7.2.8).
+   *
+   * Otherwise requiring "content-digest" protects nothing: anyone replaying
+   * the request can send another body under the same signed digest.
+   */
+  public function testContentDigestCheckedAgainstBody(): void {
+    $body = '{"order":1}';
+    $digest = 'sha-256=:' . base64_encode(hash('sha256', $body, TRUE)) . ':';
+    $headers = $this->signedHeaders($this->key, self::AGENT, [
+      'method' => 'POST',
+      'components' => ['"@method"', '"@authority"', '"content-digest"', '"signature-agent";key="sig1"'],
+      'headers' => ['Content-Digest' => $digest],
+    ]);
+    $verifier = \Drupal::getContainer()->get(RequestVerifierInterface::class);
+    $signed = static function (array $headers, string $content): Request {
+      $request = Request::create('https://example.test/', 'POST', [], [], [], [], $content);
+      foreach ($headers as $name => $value) {
+        $request->headers->set($name, $value);
+      }
+      return $request;
+    };
+    $this->assertTrue($verifier->verify($signed($headers, $body))->isVerified());
+
+    $substituted = $verifier->verify($signed($headers, '{"order":2}'));
+    $this->assertSame(Outcome::Invalid, $substituted->outcome());
+    $this->assertSame(Reason::ContentDigestMismatch, $substituted->reason());
+    // Checked before any fetch: the directory was fetched once, above.
+    $this->assertCount(1, $this->fetches());
+  }
+
+  /**
    * Signatures sent in the clear are refused unless explicitly allowed.
    */
   public function testInsecureTransport(): void {
@@ -485,6 +549,23 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
     $verification = $this->verify($this->signedHeaders($this->key, self::AGENT));
     $this->assertTrue($verification->isVerified());
     $this->assertSame(['acme'], $verification->verifiedKnownAgents());
+  }
+
+  /**
+   * A denial wins over an allowed duplicate of the same identifier.
+   *
+   * The form refuses a second agent with an identifier already in use, but
+   * a configuration import or code saving entities does not go through it.
+   */
+  public function testDuplicateIdentifierDenialWins(): void {
+    KnownAgent::create([
+      'id' => 'acme_denied',
+      'label' => 'Acme (denied)',
+      'identifier' => self::AGENT,
+      'trust' => 'deny',
+    ])->save();
+    KnownAgent::create(['id' => 'acme_allowed', 'label' => 'Acme (allowed)', 'identifier' => self::AGENT])->save();
+    $this->assertSame(Reason::DeniedAgent, $this->verify($this->signedHeaders($this->key, self::AGENT))->reason());
   }
 
   /**

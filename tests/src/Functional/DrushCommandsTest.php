@@ -63,6 +63,28 @@ final class DrushCommandsTest extends WebBotAuthBrowserTestBase {
     $this->drush('web-bot-auth:verify', [$file], ['format' => 'json']);
     $this->assertSame('bad_signature', $this->getOutputFromJSON()[0]['reason']);
 
+    // The body after the empty line is checked against a covered
+    // Content-Digest, as the site checks it.
+    $body = "{\"order\":1}\r\n";
+    $digest = 'sha-256=:' . base64_encode(hash('sha256', $body, TRUE)) . ':';
+    $posted = $this->signedHeaders($this->agentKey, 'https://agent.example', [
+      'authority' => 'example.test',
+      'target' => '/feed',
+      'method' => 'POST',
+      'components' => ['"@authority"', '"content-digest"', '"signature-agent";key="sig1"'],
+      'headers' => ['Content-Digest' => $digest],
+    ]);
+    $raw = "POST /feed HTTP/1.1\r\nHost: example.test\r\n";
+    foreach ($posted as $name => $value) {
+      $raw .= $name . ': ' . $value . "\r\n";
+    }
+    file_put_contents($file, $raw . "\r\n" . $body);
+    $this->drush('web-bot-auth:verify', [$file], ['format' => 'json']);
+    $this->assertSame('verified', $this->getOutputFromJSON()[0]['outcome']);
+    file_put_contents($file, $raw . "\r\n" . '{"order":2}');
+    $this->drush('web-bot-auth:verify', [$file], ['format' => 'json']);
+    $this->assertSame('content_digest_mismatch', $this->getOutputFromJSON()[0]['reason']);
+
     $this->drush('web-bot-auth:report', [], ['format' => 'json']);
     $this->assertIsArray($this->getOutputFromJSON());
 

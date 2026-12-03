@@ -145,7 +145,7 @@ final class SettingsForm extends ConfigFormBase {
       'min_ttl' => [$this->t('Shortest cache time'), $this->t('seconds'), 60, 86400, 1, $int],
       'default_ttl' => [$this->t('Cache time when the directory gives none'), $this->t('seconds'), 60, 604800, 1, $int],
       'max_ttl' => [$this->t('Longest cache time'), $this->t('seconds'), 60, 604800, 1, $int],
-      'stale_ttl' => [$this->t('Keep a directory that fails to refresh'), $this->t('seconds'), 0, 604800, 1, $int],
+      'stale_ttl' => [$this->t("Keep known agents' failing directories"), $this->t('seconds'), 0, 604800, 1, $int],
       'negative_ttl' => [$this->t('Wait after a failed fetch'), $this->t('seconds'), 1, 300, 1, $int],
       'client_fetch_limit' => [$this->t('Fetches per client address'), $this->t('per window'), 1, 1000, 1, $int],
       'global_fetch_limit' => [$this->t('Fetches for the whole site'), $this->t('per window'), 1, 10000, 1, $int],
@@ -162,7 +162,7 @@ final class SettingsForm extends ConfigFormBase {
         '#config_target' => new ConfigTarget('web_bot_auth.settings', 'discovery.' . $key, toConfig: $cast),
       ];
     }
-    $form['discovery']['stale_ttl']['#description'] = $this->t("An agent's outage must not revoke its keys on every site at once, so a directory that fails to refresh stays usable this long.");
+    $form['discovery']['stale_ttl']['#description'] = $this->t("An agent's outage must not revoke its keys on every site at once, so a known agent's directory that fails to refresh stays usable this long. Directories of agents not on the known agents list are dropped once their cache lifetime ends, so that made-up ones cannot fill the cache.");
     $form['discovery']['min_ttl']['#description'] = $this->t('Applied even when a directory says "no-store", so that signed requests do not each cause a fetch.');
     $form['discovery']['timeout']['#description'] = $this->t("One deadline for the whole fetch: looking up the host, connecting and reading. A request starts at most one fetch and never waits for another request's, so this is the most verification can add to any request.");
     $form['discovery']['connect_timeout']['#description'] = $this->t('Also the limit for looking up the host.');
@@ -173,7 +173,7 @@ final class SettingsForm extends ConfigFormBase {
       '#type' => 'details',
       '#title' => $this->t('Policy'),
       '#open' => TRUE,
-      '#description' => $this->t('"Record" keeps the result for the traffic report, conditions and other modules. "Refuse" answers 403 Forbidden before the page cache. Requests whose key directory could not be fetched are never refused: that says nothing about the sender.'),
+      '#description' => $this->t('"Record" keeps the result for the traffic report, conditions and other modules. "Refuse" answers 403 Forbidden (400 Bad Request when the signature fields cannot be parsed) before the page cache. A signature whose key directory could not be fetched is never the reason for a refusal: that says nothing about the sender.'),
     ];
     $tagOrBlock = [
       'tag' => $this->t('Record'),

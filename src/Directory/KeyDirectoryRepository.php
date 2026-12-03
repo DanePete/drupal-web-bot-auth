@@ -10,6 +10,7 @@ use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Site\Settings;
+use Drupal\web_bot_auth\Verification\AgentRegistry;
 use Drupal\web_bot_auth\Verification\Reason;
 use Drupal\web_bot_auth\VerifierSettings;
 
@@ -17,8 +18,9 @@ use Drupal\web_bot_auth\VerifierSettings;
  * Serves key directories from cache, fetching only when it has to.
  *
  * Follows draft appendix C: directories are cached for their (clamped) HTTP
- * lifetime; a failed refresh never evicts a cached directory (section 6.10:
- * an outage must not revoke an operator's keys everywhere at once), while a
+ * lifetime; a failed refresh never evicts a known agent's cached directory
+ * (section 6.10: an outage must not revoke an operator's keys everywhere at
+ * once; other directories are dropped once no longer fresh), while a
  * successful refresh always replaces it, which is how a removed key stops
  * verifying; failures are negatively cached for at most five minutes (C.5),
  * per URL and, for failures that belong to the host (DNS, connection,
@@ -78,6 +80,7 @@ final class KeyDirectoryRepository {
     private readonly FloodInterface $flood,
     private readonly ConfigFactoryInterface $configFactory,
     private readonly TimeInterface $time,
+    private readonly AgentRegistry $agents,
   ) {}
 
   /**
@@ -108,7 +111,7 @@ final class KeyDirectoryRepository {
     if ($cached !== NULL && $cached->isFresh($now) && (!$keyMissing || $now - $cached->fetchedAt < self::UNKNOWN_KEY_REFETCH_INTERVAL)) {
       return $cached;
     }
-    $stale = $cached !== NULL && $now < $cached->freshUntil + $settings->staleTtl ? $cached : NULL;
+    $stale = $cached !== NULL && $now < $cached->freshUntil + $this->staleTtl($target, $settings) ? $cached : NULL;
 
     if ($this->backingOff($target, $now)) {
       return $stale ?? throw new DirectoryException(Reason::DiscoveryBackoff, 'A recent fetch of this directory, or from its host, failed.');
@@ -165,6 +168,15 @@ final class KeyDirectoryRepository {
   public function warm(array $targets, int $limit): int {
     $settings = $this->settings();
     $fetches = 0;
+    // Stalest first, never-fetched before all: in a fixed order the same
+    // few agents would use every run's fetches whenever all of them are due
+    // (hourly cron and hour-long directories), and the rest never would.
+    $freshUntil = [];
+    foreach ($targets as $index => $target) {
+      $freshUntil[$index] = $this->cached($target)->freshUntil ?? PHP_INT_MIN;
+    }
+    asort($freshUntil);
+    $targets = array_map(static fn (int $index): DiscoveryTarget => $targets[$index], array_keys($freshUntil));
     foreach ($targets as $target) {
       $now = $this->time->getCurrentTime();
       $cached = $this->cached($target);
@@ -243,7 +255,7 @@ final class KeyDirectoryRepository {
       }
       throw $e;
     }
-    $this->cache->set($this->directoryId($target), $directory->toArray(), $directory->freshUntil + $settings->staleTtl, [self::CACHE_TAG]);
+    $this->cache->set($this->directoryId($target), $directory->toArray(), $directory->freshUntil + $this->staleTtl($target, $settings), [self::CACHE_TAG]);
     $this->cache->deleteMultiple([$this->failureId($target), $this->hostFailureId($target)]);
     return $directory;
   }
@@ -259,6 +271,20 @@ final class KeyDirectoryRepository {
       }
     }
     return FALSE;
+  }
+
+  /**
+   * Returns how long a directory outlives its freshness while refreshes fail.
+   *
+   * Only a known agent's own directory does: an agent's outage must not
+   * revoke its keys everywhere. Anyone can name any number of directories of
+   * their own making (or a known agent's URL with a query added), and those
+   * are dropped once no longer fresh, which bounds what the cache holds by
+   * the site-wide fetch limit and the longest cache lifetime.
+   */
+  private function staleTtl(DiscoveryTarget $target, VerifierSettings $settings): int {
+    $known = $target->fetchUrl === $target->identifier && $this->agents->findByIdentifier($target->identifier) !== NULL;
+    return $known ? $settings->staleTtl : 0;
   }
 
   /**

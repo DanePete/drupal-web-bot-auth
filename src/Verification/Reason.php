@@ -32,6 +32,7 @@ enum Reason: string {
   case IncompleteChainedCoverage = 'incomplete_chained_coverage';
   case RequiredComponentMissing = 'required_component_missing';
   case ComponentUnresolvable = 'component_unresolvable';
+  case ContentDigestMismatch = 'content_digest_mismatch';
   case InsecureTransport = 'insecure_transport';
 
   // Algorithm and cryptographic checks.
@@ -145,6 +146,7 @@ enum Reason: string {
       self::IncompleteChainedCoverage => new TranslatableMarkup('Signature covers another signature without its inputs'),
       self::RequiredComponentMissing => new TranslatableMarkup('Signature does not cover a component this site requires'),
       self::ComponentUnresolvable => new TranslatableMarkup('A covered component is missing or malformed'),
+      self::ContentDigestMismatch => new TranslatableMarkup('Content-Digest does not match the request body'),
       self::InsecureTransport => new TranslatableMarkup('Signed request arrived over plain HTTP'),
       self::UnsupportedAlgorithm => new TranslatableMarkup('Signature algorithm is not supported'),
       self::SymmetricAlgorithm => new TranslatableMarkup('Shared-secret algorithms are not allowed'),

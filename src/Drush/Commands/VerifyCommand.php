@@ -61,7 +61,7 @@ final class VerifyCommand extends Command {
    */
   protected function configure(): void {
     $this
-      ->addArgument('file', InputArgument::REQUIRED, 'A raw HTTP/1.1 request (request line and headers), or - for standard input.')
+      ->addArgument('file', InputArgument::REQUIRED, 'A raw HTTP/1.1 request (request line, headers and any body), or - for standard input.')
       ->addOption('scheme', NULL, InputOption::VALUE_REQUIRED, 'The scheme the request arrived over.', 'https')
       ->addUsage('request.txt');
   }
@@ -119,7 +119,10 @@ final class VerifyCommand extends Command {
     if ($scheme !== 'https' && $scheme !== 'http') {
       throw new \InvalidArgumentException('The scheme must be https or http.');
     }
-    $lines = preg_split('/\r?\n/', $raw) ?: [];
+    // The body, if any, follows the first empty line byte for byte: a
+    // signature covering Content-Digest is checked against it.
+    [$head, $body] = array_pad(preg_split('/\r?\n\r?\n/', $raw, 2) ?: [], 2, '');
+    $lines = preg_split('/\r?\n/', (string) $head) ?: [];
     if (preg_match('/^([!#$%&\'*+\-.^_`|~0-9A-Za-z]+) (\S+) HTTP\/1\.[01]$/', trim((string) array_shift($lines)), $matches) !== 1) {
       throw new \InvalidArgumentException('The first line is not an HTTP/1.1 request line.');
     }
@@ -140,7 +143,7 @@ final class VerifyCommand extends Command {
       $headers[$previous][] = trim($value);
     }
     $host = $headers['host'][0] ?? 'localhost';
-    $request = Request::create($scheme . '://' . $host . $matches[2], $matches[1], [], [], [], ['REQUEST_URI' => $matches[2]]);
+    $request = Request::create($scheme . '://' . $host . $matches[2], $matches[1], [], [], [], ['REQUEST_URI' => $matches[2]], (string) $body);
     foreach ($headers as $name => $values) {
       $request->headers->set($name, $values);
     }

@@ -6,6 +6,7 @@ namespace Drupal\web_bot_auth\Verification;
 
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\web_bot_auth\AgentContextInterface;
 use Drupal\web_bot_auth\Crypto\AlgorithmResolver;
 use Drupal\web_bot_auth\Crypto\SignatureVerifier;
 use Drupal\web_bot_auth\Crypto\TestKeys;
@@ -17,6 +18,7 @@ use Drupal\web_bot_auth\Directory\KeyDirectoryRepository;
 use Drupal\web_bot_auth\Entity\KnownAgentInterface;
 use Drupal\web_bot_auth\HttpSignature\ComponentException;
 use Drupal\web_bot_auth\HttpSignature\ComponentIdentifier;
+use Drupal\web_bot_auth\HttpSignature\ContentDigest;
 use Drupal\web_bot_auth\HttpSignature\HttpRequestMessage;
 use Drupal\web_bot_auth\HttpSignature\MalformedSignatureException;
 use Drupal\web_bot_auth\HttpSignature\ParseCache;
@@ -90,7 +92,21 @@ class RequestVerifier implements RequestVerifierInterface {
    * {@inheritdoc}
    */
   public function verify(Request $request): RequestVerification {
-    $verification = $this->verifySignatures($request);
+    // Once per request: verifying records nonces, so a second look at the
+    // same request would see its own nonce as a replay.
+    $verified = $request->attributes->get(AgentContextInterface::ATTRIBUTE);
+    if ($verified instanceof RequestVerification) {
+      return $verified;
+    }
+    $verification = $this->checkClaims($request, $this->verifySignatures($request));
+    $request->attributes->set(AgentContextInterface::ATTRIBUTE, $verification);
+    return $verification;
+  }
+
+  /**
+   * Adds the User-Agent impostor check to the signatures' result.
+   */
+  protected function checkClaims(Request $request, RequestVerification $verification): RequestVerification {
     // A User-Agent may hold the strings of more than one known agent
     // ("AcmeBot" inside "AcmeBot-Images"): it is genuine when the request
     // is signed by any of them.
@@ -160,9 +176,24 @@ class RequestVerifier implements RequestVerifierInterface {
     // and one parse of each field however many signatures cover it.
     $budget = new FetchBudget((string) $request->getClientIp());
     $parses = $this->parseCache();
+    // RFC 9421 section 7.2.8: a covered Content-Digest protects the body only
+    // once it is checked against it. Read at most once, and only if covered.
+    $digestMatches = NULL;
+    $bodyDigest = static function () use ($request, &$digestMatches): bool {
+      if ($digestMatches === NULL) {
+        try {
+          $digestMatches = ContentDigest::matches(self::combined($request, 'content-digest') ?? '', $request->getContent());
+        }
+        catch (\LogicException) {
+          // The body was already taken as a stream, so it cannot be checked.
+          $digestMatches = FALSE;
+        }
+      }
+      return $digestMatches;
+    };
     $results = [];
     foreach ($this->verificationOrder($request, array_keys($candidates), $agentHeader) as $label) {
-      $results[$label] = $this->verifySignature($label, $candidates[$label], $inputs, $signatures, $agentHeader, $message, $settings, $budget, $parses);
+      $results[$label] = $this->verifySignature($label, $candidates[$label], $inputs, $signatures, $agentHeader, $message, $settings, $budget, $parses, $bodyDigest);
     }
     // Reported in header order, whatever order they were verified in.
     return new RequestVerification(array_map(static fn (int|string $label): SignatureResult => $results[(string) $label], array_keys($candidates)));
@@ -231,8 +262,11 @@ class RequestVerifier implements RequestVerifierInterface {
    *   The directory fetches the request may still make.
    * @param \Drupal\web_bot_auth\HttpSignature\ParseCache $parses
    *   Field parses shared by the request's signatures.
+   * @param \Closure|null $bodyDigest
+   *   Returns whether the request's Content-Digest matches its body. Without
+   *   it, a signature covering Content-Digest cannot verify.
    */
-  protected function verifySignature(string $label, InnerList $member, array $inputs, array $signatures, array $agentHeader, HttpRequestMessage $message, VerifierSettings $settings, FetchBudget $budget, ParseCache $parses): SignatureResult {
+  protected function verifySignature(string $label, InnerList $member, array $inputs, array $signatures, array $agentHeader, HttpRequestMessage $message, VerifierSettings $settings, FetchBudget $budget, ParseCache $parses, ?\Closure $bodyDigest = NULL): SignatureResult {
     $keyId = NULL;
     $created = NULL;
     $expires = NULL;
@@ -257,6 +291,9 @@ class RequestVerifier implements RequestVerifierInterface {
       }
 
       $this->checkParameters($input, $keyId, $created, $expires, $nonce, $settings);
+      if ($alg !== NULL) {
+        AlgorithmResolver::named($alg);
+      }
       $this->checkCoverage($input, $inputs, $settings);
       $agentUrl = $this->agentUrl($input, $agentHeader);
 
@@ -284,6 +321,9 @@ class RequestVerifier implements RequestVerifierInterface {
       }
       catch (ComponentException $e) {
         throw new VerificationFailure(Reason::ComponentUnresolvable, $e->getMessage());
+      }
+      if ($input->coversName('content-digest') && ($bodyDigest === NULL || !$bodyDigest())) {
+        throw new VerificationFailure(Reason::ContentDigestMismatch);
       }
 
       try {

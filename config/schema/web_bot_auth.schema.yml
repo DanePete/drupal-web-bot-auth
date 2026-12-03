@@ -111,7 +111,7 @@ web_bot_auth.settings:
               max: 604800
         stale_ttl:
           type: integer
-          label: 'How long a cached directory survives failed refreshes, in seconds'
+          label: 'How long a known agent''s cached directory survives failed refreshes, in seconds'
           constraints:
             Range:
               min: 0

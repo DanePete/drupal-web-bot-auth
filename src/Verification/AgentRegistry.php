@@ -33,7 +33,12 @@ class AgentRegistry {
       $this->byIdentifier = [];
       /** @var \Drupal\web_bot_auth\Entity\KnownAgentInterface $agent */
       foreach ($this->entityTypeManager->getStorage('web_bot_auth_agent')->loadByProperties(['status' => TRUE]) as $agent) {
-        $this->byIdentifier[$agent->getIdentifier()] = $agent;
+        // The form keeps identifiers unique, but an import or code need not:
+        // of duplicates, a denial wins, whatever order they load in.
+        $existing = $this->byIdentifier[$agent->getIdentifier()] ?? NULL;
+        if ($existing === NULL || $agent->getTrust() === KnownAgentInterface::TRUST_DENY) {
+          $this->byIdentifier[$agent->getIdentifier()] = $agent;
+        }
       }
     }
     return $this->byIdentifier[$identifier] ?? NULL;

@@ -365,6 +365,30 @@ final class IntegrationTest extends WebBotAuthKernelTestBase {
   }
 
   /**
+   * Each request is counted once, under one classification.
+   */
+  public function testTrafficCountsEachRequestOnce(): void {
+    KnownAgent::create(['id' => 'acme', 'label' => 'Acme', 'identifier' => 'https://acme.example'])->save();
+    $acme = 'https://acme.example/.well-known/http-message-signatures-directory';
+    $recorder = \Drupal::getContainer()->get(TrafficRecorder::class);
+    $report = \Drupal::getContainer()->get(TrafficReport::class);
+
+    // A forged signature of Acme's under Acme's User-Agent: the failed
+    // signature is the stronger evidence, and the one row.
+    $recorder->record((new RequestVerification([new SignatureResult('sig1', Reason::BadSignature, NULL, $acme)]))->withImpostor('acme'));
+    $rows = $report->byAgent(1);
+    $this->assertCount(1, $rows);
+    $this->assertSame(1, $rows[0]['total']);
+    $this->assertSame(1, $rows[0]['invalid']);
+    $this->assertSame(0, $rows[0]['impostor']);
+    // Signed as an agent of one's own under Acme's User-Agent: an impostor.
+    $recorder->record($this->verified('https://other.example/jwks', NULL)->withImpostor('acme'));
+    $this->assertSame(2, array_sum(array_column($report->byAgent(1), 'total')));
+    $this->assertSame(1, $report->count(1, 'impostor'));
+    $this->assertSame(0, $report->count(1, 'verified'));
+  }
+
+  /**
    * The impostor check is compiled into the container and kept current.
    */
   public function testCompiledClaims(): void {

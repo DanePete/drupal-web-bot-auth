@@ -91,25 +91,29 @@ Auth* permission, which is marked as restricted.
   lifetime accepted (default one hour; the protocol allows 24; 0 for no
   limit), nonce replay protection for known agents (off, reject reused
   nonces (the default), or require nonces), extra components every signature
-  must cover, and two testing switches: accepting plain-HTTP signatures and
-  accepting the published RFC test keys. Leave both testing switches off in
-  production.
+  must cover (a covered `Content-Digest` is checked against the request
+  body, so requiring `content-digest` protects the body too), and two
+  testing switches: accepting plain-HTTP signatures and accepting the
+  published RFC test keys. Leave both testing switches off in production.
 - **Key directories.** Fetch any agent's directory, or only those on the
   known agents list; whether a signed directory response is required; fetch
   timeouts, size and key-count limits; cache lifetimes (shortest, default,
-  longest, and how long a directory survives failed refreshes); and fetch
+  longest, and how long a known agent's directory survives failed
+  refreshes); and fetch
   rate limits per client address (an IPv6 /64), per known agent, and
   site-wide for directories not on the known agents list.
 - **Policy.** For invalid signatures, for requests verified as an agent you
   deny, and for requests that use a known agent's User-Agent without its
   signature: *Record* keeps the result for reports and other code; *Refuse*
-  answers 403 with an `Accept-Signature` field before the page cache. The
+  answers 403 (400 when the signature fields cannot be parsed at all) with
+  an `Accept-Signature` field before the page cache. The
   field names everything this site requires (the components listed under
   Verification and, when nonces are required, a nonce to sign with), so an
   agent that signs as asked is accepted.
-  Requests whose directory could not be fetched are never refused, not even
-  by the User-Agent check. Also the flood event names that verified, exempt
-  agents bypass.
+  A signature whose directory could not be fetched is never the reason for
+  a refusal, and the User-Agent check gives it the benefit of the doubt
+  when it names the claimed agent's own directory (see below). Also the
+  flood event names that verified, exempt agents bypass.
 - **Logging and report.** Log nothing, the first failure of each kind per
   day, or every signed request; whether to count traffic; how many days of
   counts to keep. Log entries name the agent and the reason. They carry no
@@ -233,9 +237,12 @@ signature fields.
 *View the Web Bot Auth traffic report*) shows requests per agent and per
 outcome and reason, for today or the last 7, 30 or 90 days. Rows hold a day,
 an agent identifier, an outcome, a reason and a count; never an address or a
-User-Agent. Failed signatures are shown against an agent only when they
-claim a known agent, and unknown verified agents are capped at 500 per day,
-so a client cannot flood the table with made-up identifiers.
+User-Agent. Each request is counted once, under one outcome: a request
+that borrows a known agent's User-Agent is counted as an impostor, unless
+it also carries an invalid signature, which is the stronger evidence and is
+counted instead. Failed signatures are shown against an agent only when
+they claim a known agent, and unknown verified agents are capped at 500 per
+day, so a client cannot flood the table with made-up identifiers.
 
 ### Using the result
 
@@ -351,8 +358,9 @@ The request path, in order:
    reached, or another request is fetching from the same host, a fetch
    through `Directory\DirectoryFetcher`. None of those waits: the stale copy
    is used if there is one, and otherwise the signature is unverified. A
-   failed refresh keeps serving the cached directory (an agent's outage must
-   not revoke its keys everywhere); a successful one replaces it (which is
+   failed refresh keeps serving a known agent's cached directory (an
+   agent's outage must not revoke its keys everywhere); a successful one
+   replaces it (which is
    how removed keys stop working). Keys are looked up within the directory
    for that URL only, never by keyid alone.
 5. **Cryptography** (`Crypto\SignatureVerifier`): sodium for Ed25519;
@@ -366,10 +374,12 @@ The request path, in order:
    through Interface Translation, in the site's default language (language
    negotiation has not run yet).
 7. **After the response** (`TerminateSubscriber`): traffic counts and logs,
-   so neither delays a response. Core sends no `kernel.terminate` for
-   requests that never reach the kernel, which are page cache hits and this
-   module's own refusals, so the middleware counts those from a shutdown
-   function, also after the response; each request is counted once.
+   so neither delays a response. Core's front controller dispatches
+   `kernel.terminate` for page cache hits and this module's own refusals
+   too, although they never reach the kernel; for front controllers that
+   do not, the middleware also registers a shutdown function for those
+   requests. Whichever runs first counts the request, and each request is
+   counted once.
 
 Directory fetch limits, from draft section 6.7:
 
@@ -426,6 +436,18 @@ TLS and blocked-address failures), so random paths on one failing host cost
 one fetch. A transfer that fails after the host answered, such as one URL
 that is slow to respond, is held against that URL only: otherwise naming a
 slow page on an agent's host would keep its directory from being refreshed.
+
+Only a known agent's own directory (at its stored identifier) is kept past
+its freshness, for the stale lifetime (24 hours by default), while
+refreshes fail. Any other directory, including a known agent's URL with a
+query added, is dropped once it is no longer fresh, so the cache holds at
+most what the site-wide fetch limit lets in during the longest cache
+lifetime: by default 60 fetches a minute for 24 hours, about 86,400
+directories. Each holds only the parsed keys, a few kilobytes for typical
+keys and never more than the 64 KB size limit, so about 5.5 GB at the very
+worst; lower the longest cache lifetime or the site-wide fetch limit to
+lower it. Before 1.0.2 such directories were kept for the stale lifetime
+too, which doubled that.
 
 Storage: a cache bin (`cache_web_bot_auth`) for directories, on whatever
 cache backend the site uses; tables `web_bot_auth_traffic` (daily counts,
@@ -531,8 +553,9 @@ request. What that agent may do is your policy.
 **Q: What happens when an agent's key directory is down?**
 
 A: Requests are recorded as unverified, never as invalid or refused, and a
-directory fetched before keeps working for a day (configurable) while
-refreshes fail.
+known agent's directory fetched before keeps working for a day
+(configurable) while refreshes fail. Directories of agents not on the
+known agents list are not kept past their cache lifetime.
 
 **Q: Is the agent URL in the report trustworthy?**
 
