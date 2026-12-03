@@ -92,7 +92,9 @@ Auth* permission, which is marked as restricted.
   limit), nonce replay protection for known agents (off, reject reused
   nonces (the default), or require nonces), extra components every signature
   must cover (a covered `Content-Digest` is checked against the request
-  body, so requiring `content-digest` protects the body too), and two
+  body, so requiring `content-digest` protects the body too; a
+  `multipart/form-data` POST, which PHP parses before anyone can read its
+  bytes, cannot be checked and does not verify), and two
   testing switches: accepting plain-HTTP signatures and accepting the
   published RFC test keys. Leave both testing switches off in production.
 - **Key directories.** Fetch any agent's directory, or only those on the
@@ -268,7 +270,9 @@ until it expires. Wherever verification grants access or a flood
 exemption: require `@method` and `@path` under *Components every signature
 must cover*, keep nonce checks on, and keep the longest lifetime short. The
 status report warns when a route uses the requirement, or flood exemptions
-are configured, while signatures need not cover the method and path. Nonces
+are configured, while signatures need not cover the method and path. A POST
+that carries `X-HTTP-Method-Override` is routed by Drupal as the method that
+field names, so a signature covering `@method` does not verify on one. Nonces
 are remembered for known agents only, so that anyone publishing keys
 cannot fill the table; agents not on the list are identified, not
 protected against replay.
@@ -463,7 +467,11 @@ and expired nonces.
 - RFC 9421, HTTP Message Signatures (February 2024): signature base creation
   and verification for requests, and for the directory responses that
   carry a signature. Every RFC 9421 appendix B vector verifies, except the
-  HMAC one, which is refused by design.
+  HMAC one, which is refused by design. A covered `@query-param` must also
+  be the value PHP, and so Drupal, reads for that name: PHP folds names such
+  as ` id`, `id[]` and `a.b` onto `id`, `id` and `a_b`, so a second
+  parameter under such a name makes the signature fail rather than let an
+  unsigned value through.
 - RFC 9651, Structured Field Values for HTTP (September 2024).
 - RFC 7638 (JWK thumbprints) and RFC 8037 (Ed25519 JWKs).
 - RFC 9530, Digest Fields: `Content-Digest` with sha-256 and sha-512.

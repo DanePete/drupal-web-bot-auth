@@ -165,6 +165,10 @@ final class SignatureBaseBuilder {
     if (!$message instanceof HttpRequestMessage) {
       throw new ComponentException(sprintf('%s applies only to requests.', $component->name));
     }
+    if ($component->name === '@method' && $message->effectiveMethod !== NULL) {
+      // The signed method would not be the one this site acts on.
+      throw new ComponentException('The request method is overridden (X-HTTP-Method-Override), so "@method" does not cover the method acted on.');
+    }
     return match ($component->name) {
       '@method' => $message->method,
       '@target-uri' => $message->targetUri(),
@@ -205,6 +209,17 @@ final class SignatureBaseBuilder {
     if (count($found) > 1) {
       // Section 2.2.8: a repeated parameter must not be signed this way.
       throw new ComponentException(sprintf('Query parameter "%s" occurs more than once.', $name));
+    }
+    /** @var array<mixed> $php */
+    $php = $cache->remember('php-query', $message->rawQuery() ?? '', static function (string $query): array {
+      // Past max_input_vars PHP warns, as it did when it built $_GET from
+      // this query; once is enough.
+      @parse_str($query, $parsed);
+      return $parsed;
+    });
+    if (!QueryParameters::phpAgrees($php, $name, $found[0])) {
+      // Another parameter under a name PHP reads as the same one.
+      throw new ComponentException(sprintf('Query parameter "%s" is read by PHP with another value.', $name));
     }
     return $found[0];
   }

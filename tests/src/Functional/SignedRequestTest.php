@@ -9,6 +9,7 @@ use Drupal\web_bot_auth\Entity\KnownAgent;
 use Drupal\web_bot_auth\EventSubscriber\TerminateSubscriber;
 use Drupal\web_bot_auth\StackMiddleware\WebBotAuthMiddleware;
 use Drupal\web_bot_auth_test\FakeDirectoryServer;
+use GuzzleHttp\Client;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -52,6 +53,31 @@ final class SignedRequestTest extends WebBotAuthBrowserTestBase {
     $fetches = FakeDirectoryServer::requests($this->container->get('state'));
     $this->assertCount(1, $fetches);
     $this->assertSame(['::192.0.2.10:443'], $fetches[0]['connect_to']);
+  }
+
+  /**
+   * A signed Content-Digest of no body does not vouch for a form upload.
+   *
+   * The web server's PHP reads a multipart/form-data POST into $_POST and
+   * leaves the raw content empty, so the digest of "" matched before.
+   */
+  public function testContentDigestAndMultipartBody(): void {
+    $path = '/web-bot-auth-test/peer';
+    $headers = $this->signedFor($path, [
+      'method' => 'POST',
+      'components' => ['"@method"', '"@authority"', '"content-digest"', '"signature-agent";key="sig1"'],
+      'headers' => ['Content-Digest' => 'sha-256=:' . base64_encode(hash('sha256', '', TRUE)) . ':'],
+    ]);
+    $headers['Cookie'] = 'SIMPLETEST_USER_AGENT=' . rawurlencode((string) drupal_generate_test_ua($this->databasePrefix));
+    $client = new Client(['http_errors' => FALSE, 'allow_redirects' => FALSE, 'cookies' => FALSE]);
+    $post = fn (array $options): array => json_decode((string) $client->request('POST', $this->buildUrl($path), ['headers' => $headers] + $options)->getBody(), TRUE);
+
+    // The body it was signed for verifies.
+    $this->assertSame([self::AGENT], $post([])['verified']);
+    // Form fields sent under the same signature do not.
+    $result = $post(['multipart' => [['name' => 'order', 'contents' => '2']]]);
+    $this->assertSame([], $result['verified']);
+    $this->assertSame('content_digest_mismatch', $result['reason']);
   }
 
   /**

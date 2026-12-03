@@ -337,6 +337,71 @@ final class CryptoTest extends UnitTestCase {
   }
 
   /**
+   * The verifier holds a key to its own algorithm, whatever it is asked.
+   *
+   * A JWK pinned to PS512 must not verify an RSASSA-PKCS1-v1_5 signature
+   * made with the same key, even when a caller names that algorithm.
+   */
+  public function testKeyAlgorithmIsEnforced(): void {
+    $private = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+    $this->assertNotFalse($private);
+    $details = openssl_pkey_get_details($private);
+    $this->assertIsArray($details);
+    $jwk = [
+      'kty' => 'RSA',
+      'n' => Base64Url::encode($details['rsa']['n']),
+      'e' => Base64Url::encode($details['rsa']['e']),
+    ];
+    $this->assertTrue(openssl_sign('message', $signature, $private, OPENSSL_ALGO_SHA256));
+    $verifier = new SignatureVerifier();
+    $this->assertTrue($verifier->verify(Algorithm::RsaV15Sha256, Jwk::fromArray($jwk), 'message', $signature));
+    $this->assertFalse($verifier->verify(Algorithm::RsaV15Sha256, Jwk::fromArray($jwk + ['alg' => 'PS512']), 'message', $signature));
+  }
+
+  /**
+   * EMSA-PSS-VERIFY checks every fixed part of the encoding (RFC 8017 9.1.2).
+   *
+   * Each case is signed with the private key, so only the encoding check can
+   * refuse it: the trailer field, the zero padding and the 0x01 separator.
+   */
+  public function testPssEncodingIsChecked(): void {
+    $private = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+    $this->assertNotFalse($private);
+    $details = openssl_pkey_get_details($private);
+    $this->assertIsArray($details);
+    $key = Jwk::fromArray([
+      'kty' => 'RSA',
+      'n' => Base64Url::encode($details['rsa']['n']),
+      'e' => Base64Url::encode($details['rsa']['e']),
+      'alg' => 'PS512',
+    ]);
+    $mgf1 = static function (string $seed, int $length): string {
+      $mask = '';
+      for ($counter = 0; strlen($mask) < $length; $counter++) {
+        $mask .= hash('sha512', $seed . pack('N', $counter), TRUE);
+      }
+      return substr($mask, 0, $length);
+    };
+    // A 2048-bit modulus: emBits 2047, so emLen is 256 and one top bit is
+    // cleared.
+    $sign = static function (string $padding, string $separator, string $trailer) use ($private, $mgf1): string {
+      $salt = str_repeat("\x5A", 64);
+      $h = hash('sha512', str_repeat("\x00", 8) . hash('sha512', 'message', TRUE) . $salt, TRUE);
+      $db = $padding . $separator . $salt;
+      $masked = $db ^ $mgf1($h, strlen($db));
+      $masked[0] = chr(ord($masked[0]) & 0x7F);
+      openssl_private_encrypt($masked . $h . $trailer, $signature, $private, OPENSSL_NO_PADDING);
+      return (string) $signature;
+    };
+    $zeros = str_repeat("\x00", 256 - 64 - 64 - 2);
+    $verifier = new SignatureVerifier();
+    $this->assertTrue($verifier->verify(Algorithm::RsaPssSha512, $key, 'message', $sign($zeros, "\x01", "\xBC")));
+    $this->assertFalse($verifier->verify(Algorithm::RsaPssSha512, $key, 'message', $sign($zeros, "\x01", "\xBB")), 'trailer');
+    $this->assertFalse($verifier->verify(Algorithm::RsaPssSha512, $key, 'message', $sign(substr($zeros, 1) . "\x01", "\x01", "\xBC")), 'padding');
+    $this->assertFalse($verifier->verify(Algorithm::RsaPssSha512, $key, 'message', $sign($zeros, "\x02", "\xBC")), 'separator');
+  }
+
+  /**
    * DER lengths over 127 bytes use the long form.
    */
   public function testDerLongLength(): void {

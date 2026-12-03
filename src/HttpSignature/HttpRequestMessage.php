@@ -42,6 +42,10 @@ final class HttpRequestMessage implements HttpMessageInterface {
    *   The raw request target, normally the origin form "/path?query".
    * @param array<string, string|list<string>> $fields
    *   Header fields keyed by name; a list holds one value per field line.
+   * @param string|null $effectiveMethod
+   *   The method the application acts on, when it is not the request line's:
+   *   Symfony takes a POST carrying X-HTTP-Method-Override as the method that
+   *   field names. An empty string when the override could not be read.
    */
   public function __construct(
     public readonly string $method,
@@ -49,6 +53,7 @@ final class HttpRequestMessage implements HttpMessageInterface {
     string $authority,
     public readonly string $requestTarget,
     array $fields = [],
+    public readonly ?string $effectiveMethod = NULL,
   ) {
     $this->scheme = strtolower($scheme);
     $this->authority = self::normalizeAuthority($authority, $this->scheme);
@@ -76,12 +81,23 @@ final class HttpRequestMessage implements HttpMessageInterface {
     foreach ($request->headers->all() as $name => $values) {
       $fields[$name] = array_values(array_map('strval', array_filter($values, static fn ($value): bool => $value !== NULL)));
     }
+    $method = is_string($method) && $method !== '' ? $method : $request->getRealMethod();
+    try {
+      // Routing uses getMethod(), which honors X-HTTP-Method-Override (and
+      // "_method", when a site enables that) on a POST.
+      $effective = $request->getMethod();
+    }
+    catch (\UnexpectedValueException) {
+      // An unusable override: Symfony refuses it, and so does "@method".
+      $effective = '';
+    }
     return new self(
-      is_string($method) && $method !== '' ? $method : $request->getRealMethod(),
+      $method,
       $request->getScheme(),
       $request->getHttpHost(),
       $request->getRequestUri(),
       $fields,
+      $effective === strtoupper($method) ? NULL : $effective,
     );
   }
 

@@ -187,7 +187,7 @@ final class SignatureBaseBuilderTest extends UnitTestCase {
    */
   #[DataProvider('unresolvable')]
   public function testUnresolvableComponents(string $components, bool $response = FALSE): void {
-    $message = $response ? RfcVectors::testResponse() : new HttpRequestMessage('GET', 'https', 'example.com', '/?a=1&a=2&b=x', [
+    $message = $response ? RfcVectors::testResponse() : new HttpRequestMessage('GET', 'https', 'example.com', '/?a=1&a=2&b=x&d=1&d=1&e=1&+e=2', [
       'X-Dict' => 'a=1',
       'X-Text' => 'café',
     ]);
@@ -218,6 +218,8 @@ final class SignatureBaseBuilderTest extends UnitTestCase {
       'trailer' => ['"x-dict";tr'],
       'uppercase field name' => ['"X-Dict"'],
       'repeated query parameter' => ['"@query-param";name="a"'],
+      'repeated query parameter, same value' => ['"@query-param";name="d"'],
+      'query parameter PHP reads otherwise' => ['"@query-param";name="e"'],
       'absent query parameter' => ['"@query-param";name="c"'],
       'query parameter without name' => ['"@query-param"'],
       'non-ascii field value' => ['"x-text"'],
@@ -243,8 +245,9 @@ final class SignatureBaseBuilderTest extends UnitTestCase {
       $input = SignatureInput::fromMember('sig1', Parser::parseDictionary('sig1=("priority";key="k' . $i . '" "priority";sf "signature-agent";key="sig1" "@query-param";name="b");created=1')['sig1']);
       $this->assertStringContainsString('"priority";key="k' . $i . '": ' . $i, $builder->build($input, $message, $cache));
     }
-    // Priority as a dictionary and re-serialized, Signature-Agent, the query.
-    $this->assertSame(4, $cache->parses());
+    // Priority as a dictionary and re-serialized, Signature-Agent, and the
+    // query as RFC 9421 reads it and as PHP does.
+    $this->assertSame(5, $cache->parses());
 
     // A large field is refused rather than parsed for "key" or "sf".
     $large = new HttpRequestMessage('GET', 'https', 'example.com', '/', ['Priority' => str_repeat('a=1, ', 2000)]);

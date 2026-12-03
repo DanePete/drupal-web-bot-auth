@@ -182,7 +182,12 @@ class RequestVerifier implements RequestVerifierInterface {
     $bodyDigest = static function () use ($request, &$digestMatches): bool {
       if ($digestMatches === NULL) {
         try {
-          $digestMatches = ContentDigest::matches(self::combined($request, 'content-digest') ?? '', $request->getContent());
+          $content = $request->getContent();
+          // PHP reads a multipart/form-data POST into $_POST and $_FILES and
+          // leaves the raw content empty: the body was not "", it is just not
+          // there to check, and a signed digest of "" must not vouch for it.
+          $unreadable = $content === '' && ($request->request->count() > 0 || $request->files->count() > 0 || (int) $request->headers->get('Content-Length', '0') > 0);
+          $digestMatches = !$unreadable && ContentDigest::matches(self::combined($request, 'content-digest') ?? '', $content);
         }
         catch (\LogicException) {
           // The body was already taken as a stream, so it cannot be checked.

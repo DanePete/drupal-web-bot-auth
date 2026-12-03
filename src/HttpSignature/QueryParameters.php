@@ -44,6 +44,50 @@ final class QueryParameters {
   }
 
   /**
+   * Whether PHP reads a signed parameter with the value that was signed.
+   *
+   * PHP builds $_GET, and so a request's query bag, with rules of its own: it
+   * drops leading spaces from names, turns " " and "." into "_", reads "["
+   * as an array and stops a name at a NUL byte. Two names that are distinct
+   * here can be one name to PHP, and then the value an application reads is
+   * not the one signed ("id=1&+id=2" reads as id=2).
+   *
+   * @param array<mixed> $parsed
+   *   The whole query as parse_str() reads it.
+   * @param string $name
+   *   The signed name, percent-encoded as in the component identifier.
+   * @param string $value
+   *   The signed value, percent-encoded as in the signature base.
+   */
+  public static function phpAgrees(array $parsed, string $name, string $value): bool {
+    parse_str($name . '=' . $value, $alone);
+    return self::contains($parsed, $alone);
+  }
+
+  /**
+   * Whether every value in one parse_str() result is in another.
+   *
+   * @param array<mixed> $whole
+   *   The larger result.
+   * @param array<mixed> $part
+   *   The values that must be in it.
+   */
+  private static function contains(array $whole, array $part): bool {
+    foreach ($part as $key => $value) {
+      if (!array_key_exists($key, $whole)) {
+        return FALSE;
+      }
+      $match = is_array($value)
+        ? is_array($whole[$key]) && self::contains($whole[$key], $value)
+        : $whole[$key] === $value;
+      if (!$match) {
+        return FALSE;
+      }
+    }
+    return TRUE;
+  }
+
+  /**
    * Decodes one name or value: "+" to space, percent-decode, then UTF-8.
    */
   private static function decode(string $value): string {

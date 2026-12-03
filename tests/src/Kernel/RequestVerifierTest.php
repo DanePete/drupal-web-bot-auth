@@ -509,6 +509,92 @@ final class RequestVerifierTest extends WebBotAuthKernelTestBase {
   }
 
   /**
+   * A body PHP has already parsed cannot match a signed Content-Digest.
+   *
+   * PHP reads a multipart/form-data POST into $_POST and $_FILES and leaves
+   * php://input empty, so the content seen here is "" whatever was sent. A
+   * digest of the empty body, which any agent signs on a request without
+   * one, must not vouch for the form fields Drupal goes on to read.
+   */
+  public function testContentDigestOfUnreadableBody(): void {
+    $empty = 'sha-256=:' . base64_encode(hash('sha256', '', TRUE)) . ':';
+    $headers = $this->signedHeaders($this->key, self::AGENT, [
+      'method' => 'POST',
+      'components' => ['"@method"', '"@authority"', '"content-digest"', '"signature-agent";key="sig1"'],
+      'headers' => ['Content-Digest' => $empty],
+    ]);
+    $verifier = \Drupal::getContainer()->get(RequestVerifierInterface::class);
+    $this->assertTrue($verifier->verify($this->request($headers, 'https://example.test/', 'POST'))->isVerified());
+
+    // What PHP hands over for a multipart body: fields parsed, no content.
+    $request = Request::create('https://example.test/', 'POST', ['order' => '2'], [], [], ['CONTENT_TYPE' => 'multipart/form-data; boundary=x'], '');
+    foreach ($headers as $name => $value) {
+      $request->headers->set($name, $value);
+    }
+    $this->assertSame('', $request->getContent());
+    $verification = $verifier->verify($request);
+    $this->assertFalse($verification->isVerified());
+    $this->assertSame(Reason::ContentDigestMismatch, $verification->reason());
+  }
+
+  /**
+   * A covered method is the one Drupal acts on, not only the request line's.
+   *
+   * Symfony routes a POST carrying X-HTTP-Method-Override as the method that
+   * header names, so a captured POST signed over "@method" could otherwise
+   * be replayed as a DELETE, PUT or PATCH of the same path.
+   */
+  public function testMethodOverrideIsNotSigned(): void {
+    $headers = $this->signedHeaders($this->key, self::AGENT, [
+      'method' => 'POST',
+      'components' => ['"@method"', '"@authority"', '"@path"', '"signature-agent";key="sig1"'],
+    ]);
+    $verifier = \Drupal::getContainer()->get(RequestVerifierInterface::class);
+    $this->assertTrue($verifier->verify($this->request($headers, 'https://example.test/', 'POST'))->isVerified());
+
+    $overridden = $this->request($headers + ['X-HTTP-Method-Override' => 'DELETE'], 'https://example.test/', 'POST');
+    $verification = $verifier->verify($overridden);
+    $this->assertSame('DELETE', $overridden->getMethod());
+    $this->assertFalse($verification->isVerified());
+    $this->assertSame(Reason::ComponentUnresolvable, $verification->reason());
+
+    // A signature that does not cover the method never claimed to bind it.
+    $unbound = $this->signedHeaders($this->key, self::AGENT, ['method' => 'POST']);
+    $this->assertTrue($verifier->verify($this->request($unbound + ['X-HTTP-Method-Override' => 'DELETE'], 'https://example.test/', 'POST'))->isVerified());
+  }
+
+  /**
+   * A signed query parameter is the value Drupal reads, not just one of them.
+   *
+   * RFC 9421 parses the query as WHATWG does, while PHP, and so the request's
+   * query bag, drops leading spaces from names, turns "." and " " into "_",
+   * reads "[" as an array and stops a name at a NUL byte. A parameter added
+   * under such a name must not slip a second value past the signed one.
+   */
+  public function testQueryParameterAsDrupalReadsIt(): void {
+    $verifier = \Drupal::getContainer()->get(RequestVerifierInterface::class);
+    $signed = function (string $name, string $target): array {
+      return $this->signedHeaders($this->key, self::AGENT, [
+        'target' => $target,
+        'components' => ['"@authority"', '"@query-param";name="' . $name . '"', '"signature-agent";key="sig1"'],
+      ]);
+    };
+    $this->assertTrue($verifier->verify($this->request($signed('id', '/?id=1&other=2'), 'https://example.test/?id=1&other=2'))->isVerified());
+    $this->assertTrue($verifier->verify($this->request($signed('a.b', '/?a.b=1'), 'https://example.test/?a.b=1'))->isVerified());
+    $this->assertTrue($verifier->verify($this->request($signed('ids%5B0%5D', '/?ids[0]=1&ids[1]=2'), 'https://example.test/?ids[0]=1&ids[1]=2'))->isVerified());
+
+    foreach (['/?id=1&+id=2', '/?id=1&id%5B%5D=2', '/?id=1&id%00=2'] as $target) {
+      $request = $this->request($signed('id', '/?id=1'), 'https://example.test' . $target);
+      $this->assertNotSame('1', $request->query->all()['id'] ?? NULL, $target);
+      $verification = $verifier->verify($request);
+      $this->assertSame(Reason::ComponentUnresolvable, $verification->reason(), $target);
+    }
+    $request = $this->request($signed('a.b', '/?a.b=1'), 'https://example.test/?a.b=1&a_b=2');
+    $this->assertSame('2', $request->query->get('a_b'));
+    $this->assertSame(Reason::ComponentUnresolvable, $verifier->verify($request)->reason());
+  }
+
+  /**
    * Signatures sent in the clear are refused unless explicitly allowed.
    */
   public function testInsecureTransport(): void {
